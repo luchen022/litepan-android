@@ -11,10 +11,13 @@ import top.literpan.app.data.local.AccountEntity
 import top.literpan.app.data.local.AppDatabase
 import top.literpan.app.data.local.CredentialStore
 import top.literpan.app.data.local.DirEntryEntity
+import top.literpan.app.data.remote.AuthExpiredException
 import top.literpan.app.data.remote.OAuthClient
 import top.literpan.app.data.remote.OAuthTokens
 import top.literpan.app.data.remote.Pan115Api
+import top.literpan.app.data.remote.Pan115Exception
 import top.literpan.app.data.remote.RequestThrottle
+import top.literpan.app.data.remote.RetryableException
 import top.literpan.app.data.settings.SettingsStore
 
 /**
@@ -153,6 +156,7 @@ class DirectoryRepository(
     ): DirectoryLoadResult = withContext(Dispatchers.IO) {
         val meta = db.dirDao().getMeta(accountId, parentId)
         val cached = db.dirDao().getEntries(accountId, parentId)
+        // 首次进入（meta 不存在）、用户点刷新、写操作后 dirty 时才请求网络
         val needFetch = forceRefresh || meta == null || meta.dirty
         if (!needFetch) {
             return@withContext DirectoryLoadResult(
@@ -178,17 +182,36 @@ class DirectoryRepository(
                     sortIndex = index,
                 )
             }.filter { it.itemId.isNotBlank() && it.name.isNotBlank() }
+
+            // 拉取到空结果且本地也没有旧数据时，不把它当成"干净的已知空目录"，
+            // 保持 dirty 让下次进入自动重试，避免把偶发失败固化成永久空目录
+            val suspiciousEmpty = mapped.isEmpty() && cached.isEmpty()
             db.dirDao().replaceEntries(accountId, parentId, "", mapped)
-            DirectoryLoadResult(entries = mapped, fromNetwork = true, parentName = "")
+            if (suspiciousEmpty) {
+                db.dirDao().markDirty(accountId, parentId)
+            }
+            DirectoryLoadResult(
+                entries = mapped,
+                fromNetwork = true,
+                parentName = "",
+                suspiciousEmpty = suspiciousEmpty,
+            )
         } catch (e: Exception) {
-            // 拉取失败保留已有数据，不破坏持久化内容
+            // 拉取失败保留已有数据，不破坏持久化内容，也不写入空 meta
             DirectoryLoadResult(
                 entries = cached,
                 fromNetwork = false,
                 parentName = meta?.parentName.orEmpty(),
-                error = e.message,
+                error = describeError(e),
             )
         }
+    }
+
+    private fun describeError(e: Exception): String = when (e) {
+        is Pan115Exception -> "115 错误 ${e.code}：${e.message}"
+        is AuthExpiredException -> "登录已失效，请在设置页重新授权"
+        is RetryableException -> "网络异常：${e.message}"
+        else -> e.message ?: e.javaClass.simpleName
     }
 
     /** 写操作后标记 dirty，下次进入自动重新拉取。 */
@@ -198,6 +221,14 @@ class DirectoryRepository(
 
     suspend fun clearByAccount(accountId: String) {
         db.dirDao().clearByAccount(accountId)
+    }
+
+    /**
+     * 一次性修复：把"有 meta 但零条目"的目录标脏，下次进入自动重拉。
+     * 旧版本在高版本首次实现时可能把接口失败写成了空目录。
+     */
+    suspend fun repairEmptyDirs() = withContext(Dispatchers.IO) {
+        db.dirDao().markEmptyDirsDirty()
     }
 
     suspend fun stats(accountId: String): DirStats =
@@ -212,6 +243,8 @@ data class DirectoryLoadResult(
     val fromNetwork: Boolean,
     val parentName: String,
     val error: String? = null,
+    /** 网络成功但返回空，且本地无旧数据 —— 可能是接口异常，需提示用户重试 */
+    val suspiciousEmpty: Boolean = false,
 )
 
 data class DirStats(val dirCount: Int, val itemCount: Int)

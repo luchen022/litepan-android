@@ -1,6 +1,10 @@
 package top.literpan.app
 
 import android.app.Application
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import top.literpan.app.data.AccountRepository
 import top.literpan.app.data.DirectoryRepository
 import top.literpan.app.data.LibraryRepository
@@ -18,6 +22,8 @@ class LiterpanApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        // 启动时修复旧版本遗留的"伪空目录"，让它们下次进入自动重拉
+        container.repairEmptyDirsOnStart()
     }
 }
 
@@ -37,4 +43,12 @@ class AppContainer(app: Application) {
     val directoryRepository: DirectoryRepository = DirectoryRepository(database, accountRepository)
     val libraryRepository: LibraryRepository = LibraryRepository(app, database, accountRepository)
     val playbackController: PlaybackController = PlaybackController(accountRepository, libraryRepository)
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun repairEmptyDirsOnStart() {
+        appScope.launch {
+            runCatching { accountRepository.repairEmptyDirs() }
+        }
+    }
 }

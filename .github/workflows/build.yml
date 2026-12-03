@@ -55,6 +55,14 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
+      # 先跑单元测试：验证 115 响应解析等纯逻辑，失败则中止构建
+      - name: Run unit tests
+        env:
+          SIGNING_KEYSTORE_PATH: ${{ github.workspace }}/keystore/literpan-release.p12
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+        run: ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon
+
       - name: Build debug APK
         env:
           SIGNING_KEYSTORE_PATH: ${{ github.workspace }}/keystore/literpan-release.p12

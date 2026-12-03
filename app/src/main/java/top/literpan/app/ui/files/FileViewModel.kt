@@ -44,27 +44,44 @@ class FileViewModel(private val container: AppContainer) : ViewModel() {
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    /** 上次加载的失败原因，用于在页面上直接展示，而不是一闪而过的提示 */
+    private val _loadError = MutableStateFlow<String?>(null)
+    val loadError: StateFlow<String?> = _loadError.asStateFlow()
+
     init {
         viewModelScope.launch {
             val acc = accountRepo.defaultAccount()
             _account.value = acc
             if (acc != null) {
                 _crumbs.value = listOf(Crumb("0", "根目录"))
+                // 首次进入自动拉一次；库里有记录则只读数据库
                 openDir(acc.id, "0", forceRefresh = false)
             }
         }
     }
 
-    /** 进入目录。首次进入（库里无记录）会自动拉一次，其余读数据库。 */
+    /**
+     * 进入目录。
+     * - 首次进入（本地无该目录记录）会请求一次网络
+     * - 之后只读数据库，不发请求
+     * - forceRefresh=true（点刷新按钮）才强制请求
+     */
     fun openDir(accountId: String, dirId: String, forceRefresh: Boolean) {
         viewModelScope.launch {
             _loading.value = true
+            _loadError.value = null
             val result = dirRepo.load(accountId, dirId, forceRefresh)
             _entries.value = result.entries
             _offlineHint.value = !result.fromNetwork && result.error != null
             _loading.value = false
-            if (result.error != null) {
-                _message.value = "读取失败，显示已缓存数据：${result.error}"
+            when {
+                result.error != null -> {
+                    _loadError.value = result.error
+                    _message.value = "读取失败：${result.error}"
+                }
+                result.suspiciousEmpty -> {
+                    _loadError.value = "接口返回空列表，可能账号权限不足或目录 ID 不正确"
+                }
             }
         }
     }
@@ -89,11 +106,18 @@ class FileViewModel(private val container: AppContainer) : ViewModel() {
         val current = _crumbs.value.lastOrNull() ?: return
         viewModelScope.launch {
             _refreshing.value = true
+            _loadError.value = null
             val result = dirRepo.load(acc.id, current.dirId, forceRefresh = true)
             _entries.value = result.entries
             _refreshing.value = false
-            if (result.error != null) {
-                _message.value = "刷新失败：${result.error}"
+            when {
+                result.error != null -> {
+                    _loadError.value = result.error
+                    _message.value = "刷新失败：${result.error}"
+                }
+                result.suspiciousEmpty -> {
+                    _loadError.value = "接口返回空列表，可能账号权限不足或目录 ID 不正确"
+                }
             }
         }
     }

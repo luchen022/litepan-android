@@ -53,6 +53,7 @@ fun FileScreen(
     val offline by vm.offlineHint.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val account by vm.account.collectAsStateWithLifecycle()
+    val loadError by vm.loadError.collectAsStateWithLifecycle()
 
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(message) {
@@ -107,10 +108,18 @@ fun FileScreen(
                     CircularProgressIndicator()
                 }
             } else if (entries.isEmpty()) {
-                EmptyState(
-                    title = "空目录",
-                    hint = "这个目录下没有文件。点右上角刷新可重新拉取。",
-                )
+                // 区分三种情况：加载失败 / 接口返回空可疑 / 真的空目录
+                if (loadError != null) {
+                    EmptyState(
+                        title = "加载失败",
+                        hint = "$loadError\n\n可能是以下原因：\n· 账号授权已失效 —— 到设置页重新授权\n· 目录 ID 不正确\n· 115 风控限流，稍后点右上角刷新重试",
+                    )
+                } else {
+                    EmptyState(
+                        title = "空目录",
+                        hint = "这个目录下没有文件。点右上角刷新可重新拉取。",
+                    )
+                }
             } else {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(entries, key = { it.itemId }) { item ->

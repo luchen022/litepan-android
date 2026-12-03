@@ -109,6 +109,33 @@ interface DirDao {
 
     @Query("SELECT COUNT(*) FROM dir_entries")
     suspend fun countAllItems(): Int
+
+    /**
+     * 把"有 meta 但没有任何条目"的目录标记为 dirty。
+     * 用于修复旧版本把拉取失败固化成空目录的问题，下次进入会自动重拉。
+     */
+    @Query(
+        """
+        UPDATE dir_meta SET dirty = 1
+        WHERE NOT EXISTS (
+            SELECT 1 FROM dir_entries e
+            WHERE e.accountId = dir_meta.accountId AND e.parentId = dir_meta.parentId
+        )
+        """
+    )
+    suspend fun markEmptyDirsDirty()
+
+    /** 列出没有任何条目的目录，便于界面提示 */
+    @Query(
+        """
+        SELECT parentId FROM dir_meta
+        WHERE NOT EXISTS (
+            SELECT 1 FROM dir_entries e
+            WHERE e.accountId = dir_meta.accountId AND e.parentId = dir_meta.parentId
+        )
+        """
+    )
+    suspend fun listEmptyDirIds(): List<String>
 }
 
 @Dao

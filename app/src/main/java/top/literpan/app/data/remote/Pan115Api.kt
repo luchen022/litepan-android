@@ -1,5 +1,6 @@
 package top.literpan.app.data.remote
 
+import android.util.Log
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
@@ -39,6 +40,14 @@ class Pan115Api(
 
     // ---------------------------------------------------------------- 目录
 
+    /**
+     * 列目录。
+     *
+     * 115 的响应结构是：{ "state": true, "count": 3, "data": [ ... ] }
+     * **count 与 data 和 state 同级**，不是嵌在 data 对象里。
+     * 依据：LitePan 把整个响应体直接 Unmarshal 进 listPageResp{Count, Data}
+     * （drivers/115_Open/transport.go:130-136 + models.go:12-15）。
+     */
     suspend fun listFiles(
         cid: String,
         limit: Int,
@@ -47,10 +56,18 @@ class Pan115Api(
     ): Pan115ListPage {
         val query = "cid=${enc(cid)}&limit=$limit&offset=$offset&show_dir=${if (showDir) 1 else 0}"
         val raw = request("GET", Pan115Protocol.PATH_LIST, query, null)
-        val env = decode<ListEnvelope>(raw) ?: return Pan115ListPage()
+        val page = decode<ListPageResponse>(raw)
+        if (page == null) {
+            Log.w(TAG, "listFiles 解析失败 cid=$cid raw=${raw.take(200)}")
+            return Pan115ListPage()
+        }
+        Log.d(
+            TAG,
+            "listFiles cid=$cid offset=$offset count=${page.count} got=${page.data?.size ?: 0}"
+        )
         return Pan115ListPage(
-            count = env.data?.count ?: 0,
-            data = env.data?.data.orEmpty(),
+            count = page.count,
+            data = page.data.orEmpty(),
         )
     }
 
@@ -60,6 +77,7 @@ class Pan115Api(
         var offset = 0
         var pageNum = 0
         var total = 0L
+        var fetched = 0
         while (true) {
             pageNum++
             val limit = when (pageNum) {
@@ -71,11 +89,14 @@ class Pan115Api(
             if (pageNum == 1) total = page.count
             if (page.data.isEmpty()) break
             out += page.data.filterNot { it.isTrashed }
+            // offset 必须按实际请求到的条数推进，不能按过滤后的数量
+            fetched += page.data.size
             offset += page.data.size
-            if (total > 0 && out.size >= total) break
+            if (total > 0 && fetched >= total) break
             if (page.data.size < limit) break
             if (out.size >= MAX_RECURSIVE_ITEMS) break
         }
+        Log.d(TAG, "listFilesAll cid=$cid total=$total returned=${out.size}")
         return out
     }
 
@@ -316,6 +337,8 @@ class Pan115Api(
     private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
 
     companion object {
+        private const val TAG = "Pan115Api"
+
         /** 单次递归列举的安全上限，避免超大目录吃满内存 */
         const val MAX_RECURSIVE_ITEMS = 5000
     }
@@ -341,14 +364,13 @@ data class StateProbe(
         }
 }
 
+/**
+ * 列目录响应。count 与 data 和 state 同级（不是嵌在 data 里）。
+ * 依据 drivers/115_Open/models.go:12-15。
+ */
 @JsonClass(generateAdapter = false)
-data class ListEnvelope(
+data class ListPageResponse(
     @Json(name = "state") val state: Any? = null,
-    @Json(name = "data") val data: ListPageData? = null,
-)
-
-@JsonClass(generateAdapter = false)
-data class ListPageData(
     @Json(name = "count") val count: Long = 0,
     @Json(name = "data") val data: List<Pan115FileEntry>? = null,
 )
