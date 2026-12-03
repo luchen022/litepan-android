@@ -28,6 +28,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.FilterChip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import top.literpan.app.AppContainer
@@ -102,7 +105,11 @@ fun CreateLibraryDialog(
     )
 }
 
-/** 添加视频：浏览网盘目录，多选视频入库 */
+/**
+ * 添加视频面板。两种模式：
+ * - FILES：逐个勾选视频文件
+ * - FOLDER：选中一个目录，递归扫描其下全部视频，可勾选/取消，支持「包含子目录」开关
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddVideoSheet(vm: LibraryViewModel, onDismiss: () -> Unit) {
@@ -110,32 +117,92 @@ fun AddVideoSheet(vm: LibraryViewModel, onDismiss: () -> Unit) {
     val busy by vm.pickerBusy.collectAsStateWithLifecycle()
     val selection by vm.pickedSelection.collectAsStateWithLifecycle()
     val stack by vm.pathStack.collectAsStateWithLifecycle()
+    val mode by vm.addMode.collectAsStateWithLifecycle()
+    val preview by vm.scanResult.collectAsStateWithLifecycle()
+    val progress by vm.scanProgress.collectAsStateWithLifecycle()
+    val includeSub by vm.includeSubDirs.collectAsStateWithLifecycle()
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(modifier = Modifier.padding(16.dp)) {
+            // 扫描结果优先展示，扫完再选
+            if (preview != null) {
+                ScanResultView(vm = vm, preview = preview!!, busy = busy)
+                return@Column
+            }
+
+            Text("添加方式", style = MaterialTheme.typography.labelMedium)
             Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = mode == AddMode.FILES,
+                    onClick = { vm.switchMode(AddMode.FILES) },
+                    label = { Text("逐个选文件") },
+                )
+                FilterChip(
+                    selected = mode == AddMode.FOLDER,
+                    onClick = { vm.switchMode(AddMode.FOLDER) },
+                    label = { Text("选文件夹扫描") },
+                )
+            }
+
+            if (mode == AddMode.FOLDER) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = includeSub, onCheckedChange = { vm.setIncludeSubDirs(it) })
+                    Text("包含子目录", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
                     stack.lastOrNull()?.name ?: "网盘目录",
                     style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 Row {
                     OutlinedButton(
                         onClick = { vm.goUp() },
                         enabled = !busy && stack.size > 1,
                     ) { Text("上级") }
-                    Button(
-                        onClick = { vm.confirmAdd() },
-                        enabled = !busy && selection.isNotEmpty(),
-                        modifier = Modifier.padding(start = 8.dp),
-                    ) { Text("入库 (${selection.size})") }
+                    if (mode == AddMode.FILES) {
+                        Button(
+                            onClick = { vm.confirmAdd() },
+                            enabled = !busy && selection.isNotEmpty(),
+                            modifier = Modifier.padding(start = 8.dp),
+                        ) { Text("入库 (${selection.size})") }
+                    } else {
+                        Button(
+                            onClick = { vm.scanCurrentFolder() },
+                            enabled = !busy && stack.isNotEmpty(),
+                            modifier = Modifier.padding(start = 8.dp),
+                        ) { Text("扫描此目录") }
+                    }
                 }
             }
 
-            if (busy) {
+            if (progress != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp))
+                    Text(progress!!, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+
+            if (busy && preview == null && progress == null) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -146,7 +213,7 @@ fun AddVideoSheet(vm: LibraryViewModel, onDismiss: () -> Unit) {
                     Text("正在读取网盘目录…", modifier = Modifier.padding(top = 8.dp))
                 }
             } else {
-                LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
                     items(items, key = { it.itemId }) { item ->
                         Row(
                             modifier = Modifier
@@ -155,19 +222,42 @@ fun AddVideoSheet(vm: LibraryViewModel, onDismiss: () -> Unit) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (item.isDir) {
-                                Text(
-                                    "📁 ${item.name}",
-                                    style = MaterialTheme.typography.bodyLarge,
+                                // 点名字进入浏览，文件夹模式下右侧另有「扫描此目录」按钮
+                                Row(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .padding(start = 8.dp)
-                                        .clickable { vm.enterDir(item.itemId, item.name) },
-                                )
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { vm.enterDir(item.itemId, item.name) },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("📁", style = MaterialTheme.typography.bodyLarge)
+                                        Text(
+                                            item.name,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            modifier = Modifier.padding(start = 6.dp),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (mode == AddMode.FOLDER) {
+                                        TextButton(
+                                            onClick = {
+                                                vm.selectFolderAndScan(item.itemId, item.name)
+                                            },
+                                            enabled = !busy,
+                                        ) { Text("扫描") }
+                                    }
+                                }
                             } else {
                                 Checkbox(
                                     checked = item.itemId in selection,
                                     onCheckedChange = { vm.togglePick(item.itemId) },
-                                    enabled = item.isMedia,
+                                    enabled = item.isMedia && mode == AddMode.FILES,
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -188,6 +278,102 @@ fun AddVideoSheet(vm: LibraryViewModel, onDismiss: () -> Unit) {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** 扫描结果确认页：勾选/取消单个文件，显示跳过统计 */
+@Composable
+private fun ScanResultView(
+    vm: LibraryViewModel,
+    preview: ScanPreview,
+    busy: Boolean,
+) {
+    var filter by remember { mutableStateOf("") }
+
+    Text(
+        "扫描「${preview.dirName}」",
+        style = MaterialTheme.typography.titleMedium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+    Text(
+        buildString {
+            append("找到 ${preview.files.size} 个视频")
+            if (preview.skippedNonMedia > 0) append("，跳过 ${preview.skippedNonMedia} 个非媒体文件")
+            if (preview.skippedDirs > 0) append("，跳过 ${preview.skippedDirs} 个目录")
+            append("，已选 ${preview.selected.size} 个")
+        },
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 2.dp),
+    )
+    if (preview.truncated) {
+        Text(
+            "已达扫描上限，结果不完整，请缩小范围后重新扫描",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedButton(onClick = { vm.cancelScan() }, enabled = !busy) { Text("返回") }
+        Button(
+            onClick = { vm.confirmScanAdd() },
+            enabled = !busy && preview.selected.isNotEmpty(),
+        ) { Text("入库 (${preview.selected.size})") }
+    }
+
+    OutlinedTextField(
+        value = filter,
+        onValueChange = { filter = it },
+        label = { Text("按文件名筛选") },
+        singleLine = true,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+    )
+
+    val shown = if (filter.isBlank()) {
+        preview.files
+    } else {
+        preview.files.filter { it.relativePath.contains(filter, ignoreCase = true) }
+    }
+
+    LazyColumn(modifier = Modifier.heightIn(max = 340.dp)) {
+        items(shown, key = { it.fileId }) { file ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { vm.toggleScanFile(file.fileId) }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(
+                    checked = file.fileId in preview.selected,
+                    onCheckedChange = { vm.toggleScanFile(file.fileId) },
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        file.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "${file.relativePath} · ${formatBytes(file.size)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

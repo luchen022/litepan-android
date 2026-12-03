@@ -15,6 +15,11 @@ import top.literpan.app.data.local.LibraryEntity
 import top.literpan.app.data.local.MediaEntryEntity
 import top.literpan.app.data.remote.Pan115FileEntry
 import top.literpan.app.domain.MediaFormats
+import top.literpan.app.domain.MediaScanner
+import top.literpan.app.domain.ScanEntry
+
+/** 添加方式：逐个选文件，或选中文件夹递归扫描 */
+enum class AddMode { FILES, FOLDER }
 
 class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
@@ -43,6 +48,9 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     private val _pickerBusy = MutableStateFlow(false)
     val pickerBusy: StateFlow<Boolean> = _pickerBusy.asStateFlow()
 
+    private val _addMode = MutableStateFlow(AddMode.FILES)
+    val addMode: StateFlow<AddMode> = _addMode.asStateFlow()
+
     /** 当前浏览的目录栈，最后一个是当前目录 */
     private val _pathStack = MutableStateFlow<List<PickerCrumb>>(emptyList())
     val pathStack: StateFlow<List<PickerCrumb>> = _pathStack.asStateFlow()
@@ -52,6 +60,16 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _pickedSelection = MutableStateFlow<Set<String>>(emptySet())
     val pickedSelection: StateFlow<Set<String>> = _pickedSelection.asStateFlow()
+
+    /** 文件夹模式下扫描到的结果，展示在确认页 */
+    private val _scanResult = MutableStateFlow<ScanPreview?>(null)
+    val scanResult: StateFlow<ScanPreview?> = _scanResult.asStateFlow()
+
+    private val _scanProgress = MutableStateFlow<String?>(null)
+    val scanProgress: StateFlow<String?> = _scanProgress.asStateFlow()
+
+    private val _includeSubDirs = MutableStateFlow(true)
+    val includeSubDirs: StateFlow<Boolean> = _includeSubDirs.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -92,16 +110,29 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     // ---------------------------------------------------------- 添加视频
 
-    fun openPicker() {
+    fun openPicker(mode: AddMode = AddMode.FILES) {
         val lib = libraries.value.firstOrNull { it.id == _selectedLibraryId.value }
         if (lib == null) {
             _message.value = "请先创建一个影视库"
             return
         }
+        _addMode.value = mode
         _pickerOpen.value = true
         _pickedSelection.value = emptySet()
+        _scanResult.value = null
         _pathStack.value = listOf(PickerCrumb(lib.remoteRootId, "根目录"))
         browse(lib.accountId, lib.remoteRootId)
+    }
+
+    fun setIncludeSubDirs(include: Boolean) {
+        _includeSubDirs.value = include
+    }
+
+    /** 切换模式：文件模式清掉扫描结果，文件夹模式清掉单选 */
+    fun switchMode(mode: AddMode) {
+        _addMode.value = mode
+        _pickedSelection.value = emptySet()
+        _scanResult.value = null
     }
 
     fun closePicker() {
@@ -109,11 +140,78 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         _pickerItems.value = emptyList()
         _pathStack.value = emptyList()
         _pickedSelection.value = emptySet()
+        _scanResult.value = null
+        _scanProgress.value = null
     }
 
     fun togglePick(itemId: String) {
         val current = _pickedSelection.value
         _pickedSelection.value = if (itemId in current) current - itemId else current + itemId
+    }
+
+    /** 文件夹模式下点目录：选中该目录并开始扫描 */
+    fun selectFolderAndScan(dirId: String, dirName: String) {
+        val lib = libraries.value.firstOrNull { it.id == _selectedLibraryId.value } ?: return
+        scanFolder(lib.accountId, dirId, dirName)
+    }
+
+    /** 扫描当前目录（文件夹模式下的"入库这个文件夹"） */
+    fun scanCurrentFolder() {
+        val lib = libraries.value.firstOrNull { it.id == _selectedLibraryId.value } ?: return
+        val crumb = _pathStack.value.lastOrNull() ?: return
+        scanFolder(lib.accountId, crumb.dirId, crumb.name)
+    }
+
+    private fun scanFolder(accountId: String, dirId: String, dirName: String) {
+        viewModelScope.launch {
+            _scanResult.value = null
+            _scanProgress.value = "准备扫描…"
+            runCatching {
+                val api = accountRepo.apiFor(accountId)
+                val scanner = MediaScanner(
+                    listDir = { id ->
+                        api.listFilesAll(id).mapNotNull { e -> e.toScanEntry() }
+                    }
+                )
+                val result = scanner.scan(
+                    rootId = dirId,
+                    rootName = dirName,
+                    includeSubDirs = _includeSubDirs.value,
+                    onProgress = { dirs, files ->
+                        _scanProgress.value = "已扫描 $dirs 个目录，找到 $files 个视频…"
+                    },
+                )
+                _scanResult.value = ScanPreview(
+                    dirName = dirName,
+                    dirId = dirId,
+                    files = result.files,
+                    skippedNonMedia = result.skippedNonMedia,
+                    skippedDirs = result.skippedDirs,
+                    truncated = result.truncated,
+                    selected = result.files.map { it.fileId }.toSet(),
+                )
+                _scanProgress.value = null
+                if (result.files.isEmpty()) {
+                    _message.value = "这个文件夹里没有找到视频文件"
+                }
+            }.onFailure {
+                _scanProgress.value = null
+                _message.value = "扫描失败：${it.message}"
+            }
+        }
+    }
+
+    /** 扫描结果里勾选/取消单个文件 */
+    fun toggleScanFile(fileId: String) {
+        val current = _scanResult.value ?: return
+        val selected = current.selected
+        _scanResult.value = current.copy(
+            selected = if (fileId in selected) selected - fileId else selected + fileId
+        )
+    }
+
+    fun cancelScan() {
+        _scanResult.value = null
     }
 
     fun enterDir(dirId: String, dirName: String) {
@@ -144,7 +242,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    /** 把选中的文件加入当前库。只接受视频文件。 */
+    /** 文件模式：入库勾选的视频 */
     fun confirmAdd() {
         val lib = libraries.value.firstOrNull { it.id == _selectedLibraryId.value } ?: return
         val selected = _pickedSelection.value
@@ -173,6 +271,44 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                     val added = repo.addFiles(lib.id, lib.accountId, files)
                     _message.value = if (added > 0) "已入库 $added 个文件" else "这些文件已在库中"
                 }
+                _pickerOpen.value = false
+            }.onFailure { _message.value = "入库失败：${it.message}" }
+            _pickerBusy.value = false
+        }
+    }
+
+    /** 文件夹模式：入库扫描结果中仍被勾选的文件 */
+    fun confirmScanAdd() {
+        val lib = libraries.value.firstOrNull { it.id == _selectedLibraryId.value } ?: return
+        val preview = _scanResult.value ?: return
+        val selected = preview.selected
+        if (selected.isEmpty()) {
+            _message.value = "请至少勾选一个文件"
+            return
+        }
+        viewModelScope.launch {
+            _pickerBusy.value = true
+            runCatching {
+                val files = preview.files
+                    .filter { it.fileId in selected }
+                    .map {
+                        InboundFile(
+                            fileId = it.fileId,
+                            parentId = it.parentId,
+                            name = it.name,
+                            size = it.size,
+                            // 保留层级：文件夹入库的路径信息
+                            path = it.relativePath,
+                            pickCode = it.pickCode,
+                        )
+                    }
+                val added = repo.addFiles(lib.id, lib.accountId, files)
+                _message.value = if (added > 0) {
+                    "已入库 $added 个文件"
+                } else {
+                    "这些文件已在库中"
+                }
+                _scanResult.value = null
                 _pickerOpen.value = false
             }.onFailure { _message.value = "入库失败：${it.message}" }
             _pickerBusy.value = false
@@ -241,11 +377,21 @@ data class PickerItem(
     val isMedia: Boolean,
 )
 
+/** 扫描确认页数据 */
+data class ScanPreview(
+    val dirName: String,
+    val dirId: String,
+    val files: List<top.literpan.app.domain.ScannedFile>,
+    val skippedNonMedia: Int,
+    val skippedDirs: Int,
+    val truncated: Boolean,
+    val selected: Set<String>,
+)
+
 private fun Pan115FileEntry.toPickerItem(parentId: String): PickerItem? {
     val id = entryId
     val name = entryName
     if (id.isBlank() || name.isBlank()) return null
-    // 跳过隐藏文件与常见非正片子目录
     if (isDirectory && MediaFormats.shouldSkipDir(name)) return null
     return PickerItem(
         itemId = id,
@@ -255,5 +401,18 @@ private fun Pan115FileEntry.toPickerItem(parentId: String): PickerItem? {
         size = entrySize,
         pickCode = entryPickCode.ifBlank { null },
         isMedia = !isDirectory && MediaFormats.isMedia(name),
+    )
+}
+
+private fun Pan115FileEntry.toScanEntry(): ScanEntry? {
+    val id = entryId
+    val name = entryName
+    if (id.isBlank() || name.isBlank()) return null
+    return ScanEntry(
+        id = id,
+        name = name,
+        isDir = isDirectory,
+        size = entrySize,
+        pickCode = entryPickCode,
     )
 }

@@ -17,6 +17,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,6 +65,7 @@ fun LibraryScreen(
 
     val snackbar = remember { SnackbarHostState() }
     var showCreate by remember { mutableStateOf(false) }
+    var showAddMenu by remember { mutableStateOf(false) }
     var detailEntry by remember { mutableStateOf<MediaEntryEntity?>(null) }
 
     LaunchedEffect(message) {
@@ -80,8 +83,29 @@ fun LibraryScreen(
                     IconButton(onClick = { showCreate = true }) {
                         Icon(Icons.Default.Add, contentDescription = "新建库")
                     }
-                    IconButton(onClick = { vm.openPicker() }) {
-                        Icon(Icons.Default.Movie, contentDescription = "添加视频")
+                    Box {
+                        IconButton(onClick = { showAddMenu = true }) {
+                            Icon(Icons.Default.Movie, contentDescription = "添加视频")
+                        }
+                        DropdownMenu(
+                            expanded = showAddMenu,
+                            onDismissRequest = { showAddMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("逐个选文件") },
+                                onClick = {
+                                    showAddMenu = false
+                                    vm.openPicker(AddMode.FILES)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("选文件夹扫描") },
+                                onClick = {
+                                    showAddMenu = false
+                                    vm.openPicker(AddMode.FOLDER)
+                                },
+                            )
+                        }
                     }
                 },
             )
