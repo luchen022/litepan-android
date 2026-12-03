@@ -5,6 +5,38 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+/**
+ * 固定签名配置 —— 保证每次构建的 APK 签名一致，可以覆盖安装升级。
+ *
+ * 优先级：
+ * 1. 环境变量（CI 从 GitHub Secrets 注入）
+ * 2. keystore/literpan-release.p12（本地已有文件时直接使用）
+ * 3. 都没有则退回 debug 签名（仅用于临时调试，**不能覆盖已安装的正式包**）
+ *
+ * 关键：签名一旦固定就不能换，否则已装用户必须卸载重装。
+ * 证书 SHA-256 指纹应记录在 docs/SIGNING.md 里，每次发布核对。
+ */
+val keystoreFile: File? = run {
+    val envPath = System.getenv("SIGNING_KEYSTORE_PATH")
+    when {
+        !envPath.isNullOrBlank() && File(envPath).exists() -> File(envPath)
+        File(rootProject.projectDir, "keystore/literpan-release.p12").exists() ->
+            File(rootProject.projectDir, "keystore/literpan-release.p12")
+        else -> null
+    }
+}
+
+val keystorePassword: String? =
+    System.getenv("SIGNING_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+        ?: File(rootProject.projectDir, "keystore/password.txt")
+            .takeIf { it.exists() }
+            ?.readText()?.trim()?.takeIf { it.isNotBlank() }
+
+val keystoreAlias: String = System.getenv("SIGNING_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+    ?: "literpan"
+
+val canSign: Boolean = keystoreFile != null && keystorePassword != null
+
 android {
     namespace = "top.literpan.app"
     compileSdk = 35
@@ -13,14 +45,40 @@ android {
         applicationId = "top.literpan.app"
         minSdk = 26
         targetSdk = 35
+        // 每次发版递增，Android 靠它判断新旧
         versionCode = 1
         versionName = "1.0.0"
+    }
+
+    signingConfigs {
+        if (canSign) {
+            create("release") {
+                storeFile = keystoreFile
+                storePassword = keystorePassword
+                keyAlias = keystoreAlias
+                keyPassword = keystorePassword
+                // 签名方案全开，兼容各种 Android 版本
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+                enableV4Signing = true
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (canSign) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+        debug {
+            // 若已有固定签名，debug 也用同一签名，方便本地直接覆盖安装正式包
+            if (canSign) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -42,10 +100,6 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
-}
-
-ksp {
-    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {

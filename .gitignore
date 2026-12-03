@@ -9,3 +9,10 @@
 .cxx
 local.properties
 app/build/
+
+# 签名文件绝不入库，否则任何人都能伪造更新包
+keystore/
+*.p12
+*.jks
+*.keystore
+keystore.properties
