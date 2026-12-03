@@ -57,11 +57,42 @@ jobs:
 
       # 先跑单元测试：验证 115 响应解析等纯逻辑，失败则中止构建
       - name: Run unit tests
+        id: tests
+        continue-on-error: true
         env:
           SIGNING_KEYSTORE_PATH: ${{ github.workspace }}/keystore/literpan-release.p12
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-        run: ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon
+        run: |
+          set +e
+          ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon 2>&1 | tee test.log
+          echo "exit=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      # 测试失败时把报告推到 test-reports 分支，便于本地排查
+      - name: Publish test failures
+        if: steps.tests.outputs.exit != '0'
+        run: |
+          {
+            echo "# Unit test failures"
+            echo ""
+            echo '```'
+            grep -nE "^e: |FAILED|AssertionError|expected:|but was:|Caused by|Execution failed" test.log | head -n 120
+            echo ""
+            echo "--- tail ---"
+            tail -n 60 test.log
+            echo '```'
+          } > test-failures.md
+          git config user.name "ci-bot"
+          git config user.email "ci-bot@users.noreply.github.com"
+          git checkout -B test-reports
+          git add -f test-failures.md
+          git commit -m "ci: 测试失败报告 [skip ci]" || true
+          git push -f origin test-reports
+
+      - name: Fail if tests failed
+        if: steps.tests.outputs.exit != '0'
+        run: exit 1
 
       - name: Build debug APK
         env:
