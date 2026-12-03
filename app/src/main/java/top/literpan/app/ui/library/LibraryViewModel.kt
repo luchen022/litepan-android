@@ -115,9 +115,10 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         // flatMapLatest 保证上一次查询被取消，不会泄漏数据源。
         viewModelScope.launch {
             combine(
-                _selectedLibraryId.filterNotNull().distinctUntilChanged(),
-                _query.debounce(300).distinctUntilChanged(),
-                _searchOnlyWithMeta.distinctUntilChanged(),
+                // StateFlow 本身已去重，无需再 distinctUntilChanged
+                _selectedLibraryId.filterNotNull(),
+                _query.debounce(300),
+                _searchOnlyWithMeta,
             ) { libId, q, onlyMeta -> Triple(libId, q.trim(), onlyMeta) }
                 .flatMapLatest { (libId, q, onlyMeta) ->
                     _searching.value = q.isNotEmpty()
