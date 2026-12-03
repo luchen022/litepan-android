@@ -162,10 +162,11 @@ class LibraryTaskService(
 
             progress(dirs, "已处理 $dirs 个目录，更新刮削 $syncedEntries 个")
             val refreshed = runCatching { dirRepo.refreshDir(library.accountId, id) }
-                .getOrElse {
-                    failed++
-                    continue
-                }
+                .getOrNull()
+            if (refreshed == null) {
+                failed++
+                continue
+            }
             dirs++
             refreshed.entries.filter { it.isDir }.forEach { pending.add(it.id) }
 
