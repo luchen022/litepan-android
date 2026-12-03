@@ -92,6 +92,7 @@ class AccountRepository(
         if (db.accountDao().getDefault() == null) {
             db.accountDao().getAll().firstOrNull()?.let { db.accountDao().markDefault(it.id) }
         }
+        apiCache.remove(accountId)
     }
 
     suspend fun refreshProfile(accountId: String) = withContext(Dispatchers.IO) {
@@ -119,13 +120,23 @@ class AccountRepository(
 
     suspend fun hasCredentials(accountId: String): Boolean = credentialStore.hasCredentials(accountId)
 
-    /** 为某账号构建 API 客户端。token 过期时自动刷新并回写。 */
-    fun apiFor(accountId: String): Pan115Api = Pan115Api(
-        throttle = throttle,
-        userAgentProvider = { cachedUserAgent },
-        tokenProvider = { credentialStore.accessToken(accountId) },
-        onTokenExpired = { refreshTokens(accountId)?.accessToken },
-    )
+    /**
+     * 每个账号复用一个 API 客户端。
+     *
+     * 之前每次 apiFor() 都新建 Pan115Api，而它构造时会创建新的 OkHttpClient，
+     * 导致连接池与线程池反复重建 —— 这是界面卡顿的主要原因之一。
+     */
+    private val apiCache = mutableMapOf<String, Pan115Api>()
+
+    @Synchronized
+    fun apiFor(accountId: String): Pan115Api = apiCache.getOrPut(accountId) {
+        Pan115Api(
+            throttle = throttle,
+            userAgentProvider = { cachedUserAgent },
+            tokenProvider = { credentialStore.accessToken(accountId) },
+            onTokenExpired = { refreshTokens(accountId)?.accessToken },
+        )
+    }
 
     suspend fun currentUserAgent(): String = runCatching { settings.userAgent.first() }
         .getOrDefault(SettingsStore.DEFAULT_UA)

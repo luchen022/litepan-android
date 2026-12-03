@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.FilterChip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import top.literpan.app.AppContainer
 import top.literpan.app.data.local.AccountEntity
@@ -386,30 +387,43 @@ fun EntryDetailDialog(
     entry: MediaEntryEntity,
     vm: LibraryViewModel,
     onDismiss: () -> Unit,
+    onPlay: () -> Unit,
 ) {
     var showManual by remember { mutableStateOf(false) }
     var showNfoInput by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(entry.title.ifBlank { entry.remoteFileName }) },
+        title = {
+            Text(
+                entry.title.ifBlank { entry.remoteFileName },
+                style = MaterialTheme.typography.titleLarge,
+                fontSize = 20.sp,
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("类型：${entry.mediaType}")
-                entry.year?.let { Text("年份：$it") }
-                if (entry.plot.isNotBlank()) Text(entry.plot)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (entry.plot.isNotBlank()) {
+                    Text(
+                        entry.plot,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontSize = 15.sp,
+                    )
+                }
                 if (entry.metaState == MediaEntryEntity.META_NONE) {
                     Text(
-                        "尚无元数据，上传 NFO 或手动填写。",
+                        "尚无元数据。可以用下面的按钮补上标题、简介与海报。",
+                        fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
         },
         confirmButton = {
-            Row {
-                TextButton(onClick = { showNfoInput = true }) { Text("上传 NFO") }
-                TextButton(onClick = { showManual = true }) { Text("手动填写") }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onPlay) { Text("播放") }
+                TextButton(onClick = { showNfoInput = true }) { Text("NFO") }
+                TextButton(onClick = { showManual = true }) { Text("编辑") }
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },

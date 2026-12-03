@@ -1,5 +1,6 @@
 package top.literpan.app.ui.library
 
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -41,6 +42,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -55,7 +58,10 @@ import top.literpan.app.ui.common.EmptyState
 @Composable
 fun LibraryScreen(
     container: AppContainer,
-    vm: LibraryViewModel = viewModel { LibraryViewModel(container) },
+    onPlayEntry: (entryId: String, title: String) -> Unit,
+    vm: LibraryViewModel = viewModel(
+        viewModelStoreOwner = LocalContext.current as androidx.activity.ComponentActivity,
+    ) { LibraryViewModel(container) },
 ) {
     val libraries by vm.libraries.collectAsStateWithLifecycle()
     val selectedId by vm.selectedLibraryId.collectAsStateWithLifecycle()
@@ -175,6 +181,10 @@ fun LibraryScreen(
                 entry = entry,
                 vm = vm,
                 onDismiss = { detailEntry = null },
+                onPlay = {
+                    detailEntry = null
+                    onPlayEntry(entry.id, entry.title.ifBlank { entry.remoteFileName })
+                },
             )
         }
     }
@@ -184,15 +194,14 @@ fun LibraryScreen(
 private fun EntryCard(entry: MediaEntryEntity, onClick: () -> Unit) {
     Column(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .background(MaterialTheme.colorScheme.surfaceVariant)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(10.dp)),
+                .aspectRatio(2f / 3f),
             contentAlignment = Alignment.Center,
         ) {
             val poster = entry.posterLocalPath?.takeIf { File(it).exists() }
@@ -207,27 +216,46 @@ private fun EntryCard(entry: MediaEntryEntity, onClick: () -> Unit) {
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
-                Icon(
-                    Icons.Default.Movie,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                // 无海报时用渐变底 + 首字，比空图标更耐看
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surface),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = entry.title.ifBlank { entry.remoteFileName }.take(1),
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    )
+                }
+            }
+            if (entry.metaState == MediaEntryEntity.META_NONE) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        "待配置",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
             }
         }
         Text(
             text = entry.title.ifBlank { entry.remoteFileName },
             style = MaterialTheme.typography.bodyMedium,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(6.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
         )
-        if (entry.metaState == MediaEntryEntity.META_NONE) {
-            Text(
-                "待配置",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(start = 6.dp, bottom = 6.dp),
-            )
-        }
     }
 }

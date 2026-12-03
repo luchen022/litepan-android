@@ -1,5 +1,6 @@
 package top.literpan.app.ui.settings
 
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -47,7 +49,9 @@ import androidx.compose.material3.Button
 @Composable
 fun SettingsScreen(
     container: AppContainer,
-    vm: SettingsViewModel = viewModel { SettingsViewModel(container) },
+    vm: SettingsViewModel = viewModel(
+        viewModelStoreOwner = LocalContext.current as androidx.activity.ComponentActivity,
+    ) { SettingsViewModel(container) },
 ) {
     val accounts by vm.accountList.collectAsStateWithLifecycle()
     val libraries by vm.libraryList.collectAsStateWithLifecycle()
