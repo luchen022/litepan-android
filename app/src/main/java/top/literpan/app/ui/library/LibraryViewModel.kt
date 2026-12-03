@@ -29,6 +29,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     private val repo = container.libraryRepository
     private val accountRepo = container.accountRepository
+    private val dirRepo = container.directoryRepository
 
     val libraries: StateFlow<List<LibraryEntity>> =
         repo.observeLibraries().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -202,7 +203,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                 val networkHits = java.util.concurrent.atomic.AtomicInteger(0)
                 val scanner = MediaScanner(
                     listDir = { id ->
-                        val dir = accountRepo.listDirCached(accountId, id)
+                        val dir = dirRepo.listDirCached(accountId, id)
                         if (dir.fromCache) cacheHits.incrementAndGet() else networkHits.incrementAndGet()
                         dir.entries
                     }
@@ -275,7 +276,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             _pickerBusy.value = true
             runCatching {
-                val dir = accountRepo.listDirCached(accountId, dirId)
+                val dir = dirRepo.listDirCached(accountId, dirId)
                 _pickerItems.value = dir.entries.mapNotNull { it.toPickerItem(dirId) }
             }.onFailure {
                 _message.value = "读取网盘目录失败：${it.message}"
