@@ -526,6 +526,15 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     // ---------------------------------------------------------- 元数据
 
+    /** 重新解析本地的 meta.nfo（不需要重新下载） */
+    fun reparseNfo(entryId: String) {
+        viewModelScope.launch {
+            repo.reparseEntryNfo(entryId)
+                .onSuccess { _message.value = "已重新解析 NFO" }
+                .onFailure { _message.value = "重新解析失败：${it.message}" }
+        }
+    }
+
     fun attachNfo(entryId: String, nfoText: String) {
         viewModelScope.launch {
             runCatching { repo.attachNfo(entryId, nfoText) }

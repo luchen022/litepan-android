@@ -195,6 +195,57 @@ class NfoToleranceTest {
     }
 
     @Test
+    fun `用户真实 NFO 的 extra 字段完整`() {
+        // 与线上文件一致的完整结构
+        val nfo = """
+            <?xml version="1.0" encoding="UTF-8" ?>
+            <movie>
+              <title><![CDATA[标题]]></title>
+              <originaltitle><![CDATA[原标题]]></originaltitle>
+              <sorttitle><![CDATA[原标题]]></sorttitle>
+              <tagline>发行日期: 2020-01-18</tagline>
+              <set><name>名字</name></set>
+              <series>XXX</series>
+              <studio>S1 NO.1 STYLE</studio>
+              <maker>S1 NO.1 STYLE</maker>
+              <year>2020</year>
+              <outline><![CDATA[「XXXX」简介]]></outline>
+              <plot><![CDATA[「XXX」简介]]></plot>
+              <runtime>120</runtime>
+              <director>XC</director>
+              <actor><name>演员</name><type>Actor</type></actor>
+              <publisher>S1 NO.1 STYLE</publisher>
+              <label>S1 NO.1 STYLE</label>
+              <tag></tag>
+              <genre></genre>
+              <num></num>
+              <premiered>2020-01-18</premiered>
+              <rating>8.1</rating>
+              <ratings>
+                <rating name="xx" max="5" default="true">
+                  <value>4.04</value>
+                  <votes/>
+                </rating>
+              </ratings>
+            </movie>
+        """.trimIndent()
+        val d = NfoParser.parse(nfo)
+        assertEquals("标题", d.title)
+        assertEquals("原标题", d.originalTitle)
+        assertEquals(2020, d.year)
+        assertEquals("「XXX」简介", d.plot)
+        assertEquals("8.1", d.extra["rating"])
+        assertEquals("120", d.extra["runtime"])
+        assertEquals("XC", d.extra["director"])
+        assertEquals("S1 NO.1 STYLE", d.extra["studio"])
+        assertEquals("S1 NO.1 STYLE", d.extra["series"])
+        assertEquals("名字", d.extra["set"])
+        assertEquals("演员", d.actors.single().name)
+        // ratings 里的 4.04 不应覆盖顶层 8.1
+        assertEquals("8.1", d.extra["rating"])
+    }
+
+    @Test
     fun `完全无关的内容应报错而不是静默返回空`() {
         val nfo = "<html><body>这不是 NFO</body></html>"
         val result = runCatching { NfoParser.parse(nfo) }

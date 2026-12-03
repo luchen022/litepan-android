@@ -204,6 +204,51 @@ class LibraryRepository(
         runCatching { db.libraryDao().repairMetaStateFromArtifacts() }.getOrDefault(0)
     }
 
+    /**
+     * 一次性本地重解析：本地已有 meta.nfo 但 metaJson 还是空的条目。
+     *
+     * 适用于升级后新增字段的场景 —— 文件已经在本地，不需要重新下载，
+     * 直接用新解析器重读一遍即可。启动时跑一次，幂等。
+     *
+     * @return 成功重解析的条目数
+     */
+    suspend fun reparseLocalNfos(): Int = withContext(Dispatchers.IO) {
+        val candidates = runCatching { db.libraryDao().entriesNeedingNfoReparse() }
+            .getOrDefault(emptyList())
+        var ok = 0
+        candidates.forEach { entry ->
+            val path = entry.nfoLocalPath ?: return@forEach
+            val file = File(path)
+            if (!file.exists()) return@forEach
+            runCatching {
+                val parsed = NfoParser.parse(file.readText(Charsets.UTF_8))
+                applyNfo(entry, parsed)
+                ok++
+            }
+        }
+        ok
+    }
+
+    /**
+     * 强制重新解析某个条目的本地 NFO（详情页「重新解析」用）。
+     */
+    suspend fun reparseEntryNfo(entryId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val entry = db.libraryDao().getEntry(entryId)
+            ?: return@withContext Result.failure(IllegalStateException("条目不存在"))
+        val path = entry.nfoLocalPath
+        if (path.isNullOrBlank()) {
+            return@withContext Result.failure(IllegalStateException("这个条目没有本地 NFO"))
+        }
+        val file = File(path)
+        if (!file.exists()) {
+            return@withContext Result.failure(IllegalStateException("本地 NFO 文件已丢失，请刷新目录重新下载"))
+        }
+        runCatching {
+            val parsed = NfoParser.parse(file.readText(Charsets.UTF_8))
+            applyNfo(entry, parsed)
+        }
+    }
+
     /** 上传 NFO：原样保存并解析。 */
     suspend fun attachNfo(entryId: String, nfoText: String): NfoData =
         withContext(Dispatchers.IO) {

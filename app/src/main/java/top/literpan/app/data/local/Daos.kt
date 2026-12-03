@@ -231,4 +231,18 @@ interface LibraryDao {
 
     @Query("SELECT COUNT(*) FROM media_entries WHERE libraryId = :libraryId AND metaState = 'none'")
     fun observeUnconfiguredCount(libraryId: String): Flow<Int>
+
+    /**
+     * 找出本地已有 NFO 文件、但额外信息（metaJson）还是空的条目。
+     * 用于新版本上线后一次性本地重解析，不需要重新下载。
+     */
+    @Query(
+        """
+        SELECT * FROM media_entries
+        WHERE nfoLocalPath IS NOT NULL
+          AND nfoLocalPath != ''
+          AND (metaJson = '{}' OR metaJson = '')
+        """
+    )
+    suspend fun entriesNeedingNfoReparse(): List<MediaEntryEntity>
 }

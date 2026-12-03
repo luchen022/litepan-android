@@ -68,6 +68,8 @@ class AppContainer(app: Application) {
             runCatching { directoryRepository.repairEmptyDirs() }
             // 旧版本只认 NFO，只有海报的条目状态停在 none，这里一次性纠正
             runCatching { libraryRepository.repairMetaState() }
+            // 本地已有 NFO 但额外字段为空的，用新解析器重读一遍（无需重新下载）
+            runCatching { libraryRepository.reparseLocalNfos() }
             // 把用户设置的请求间隔应用到节流器
             runCatching {
                 settingsStore.requestIntervalMs.collect { ms ->

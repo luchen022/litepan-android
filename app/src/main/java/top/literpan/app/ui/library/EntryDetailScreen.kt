@@ -25,6 +25,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,6 +63,7 @@ fun EntryDetailScreen(
     onBack: () -> Unit,
     onPlay: () -> Unit,
     onEdit: () -> Unit,
+    onReparseNfo: () -> Unit,
 ) {
     // 背景：优先 fanart，其次 poster。都做存在性检查（只算一次）
     val background = remember(entry.fanartLocalPath, entry.posterLocalPath) {
@@ -319,6 +321,17 @@ fun EntryDetailScreen(
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
                         )
+                        if (!entry.nfoLocalPath.isNullOrBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = onReparseNfo,
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Text("重新解析 NFO", fontSize = 13.sp)
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.height(16.dp))

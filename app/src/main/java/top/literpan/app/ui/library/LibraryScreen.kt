@@ -289,6 +289,7 @@ fun LibraryScreen(
                 onPlayEntry(entry.id, entry.title.ifBlank { entry.remoteFileName })
             },
             onEdit = { showEditFor = entry },
+            onReparseNfo = { vm.reparseNfo(entry.id) },
         )
     }
 
