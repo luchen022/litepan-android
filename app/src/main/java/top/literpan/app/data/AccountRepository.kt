@@ -27,7 +27,6 @@ class AccountRepository(
     private val oauthClient: OAuthClient,
     private val settings: SettingsStore,
 ) {
-    private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val throttle = RequestThrottle()
 

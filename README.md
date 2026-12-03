@@ -7,17 +7,19 @@
 代码骨架已完成，**尚未在本机编译验证**（开发环境无 JDK 与 Android SDK）。
 请用 Android Studio 或 GitHub Actions 构建。
 
-## 构建
+## 构建（推荐用 GitHub Actions，本机不用装任何东西）
 
-### 方式一：Android Studio
+推送到 GitHub 后自动编译，产物是可安装的 debug APK。详细步骤见
+[BUILD-WITH-ACTIONS.md](BUILD-WITH-ACTIONS.md)。
 
-1. 用 Android Studio 打开本目录
-2. 等待 Gradle 同步（会自动下载依赖）
-3. 运行 app 配置
+```bash
+git remote add origin https://github.com/你的用户名/literpan-android.git
+git push -u origin main
+```
 
-### 方式二：GitHub Actions
+推送后在仓库 Actions 页下载 `literpan-debug-apk` 即可。
 
-推送到 `main` / `master` 后自动触发，产物在 Actions 的 Artifacts 里（`literpan-debug-apk`）。
+也可以用 Android Studio 打开本目录直接跑，但需要本机装 JDK 17 与 Android SDK 35。
 
 ## 技术栈
 
