@@ -23,6 +23,8 @@ class LiterpanApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // 尽早安装：release 包出事时靠这个记录日志
+        top.literpan.app.data.CrashLogger.install(this)
         container = AppContainer(this)
         // 启动时修复旧版本遗留的"伪空目录"，让它们下次进入自动重拉
         container.repairEmptyDirsOnStart()

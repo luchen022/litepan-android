@@ -275,22 +275,22 @@ fun LibraryScreen(
             LibraryFilesSheet(vm = vm, onDismiss = { vm.closeManager() })
         }
 
-    }
 
-    // 详情页全屏覆盖（用 fanart 做背景的沉浸式界面）
-    detailEntry?.let { entry ->
-        // 数据变了要跟着刷新：从 VM 的列表里取最新那份
-        val latest = entries.firstOrNull { it.id == entry.id } ?: entry
-        EntryDetailScreen(
-            entry = latest,
-            onBack = { detailEntry = null },
-            onPlay = {
-                detailEntry = null
-                onPlayEntry(entry.id, entry.title.ifBlank { entry.remoteFileName })
-            },
-            onEdit = { showEditFor = entry },
-            onReparseNfo = { vm.reparseNfo(entry.id) },
-        )
+        // 详情页作为覆盖层放在 Box 内，才能盖住整屏；
+        // 放在 Box 外面会和 Box 平分空间，只占半屏。
+        detailEntry?.let { entry ->
+            val latest = entries.firstOrNull { it.id == entry.id } ?: entry
+            EntryDetailScreen(
+                entry = latest,
+                onBack = { detailEntry = null },
+                onPlay = {
+                    detailEntry = null
+                    onPlayEntry(entry.id, entry.title.ifBlank { entry.remoteFileName })
+                },
+                onEdit = { showEditFor = entry },
+                onReparseNfo = { vm.reparseNfo(entry.id) },
+            )
+        }
     }
 
     showEditFor?.let { entry ->

@@ -13,6 +13,22 @@ import org.junit.Test
  */
 class NfoToleranceTest {
 
+    companion object {
+        /**
+         * JVM 单测里 android.util.Xml 是空实现（Stub!），
+         * 换成 JDK 的 XmlPullParserFactory 才能解析。
+         */
+        @JvmStatic
+        @org.junit.BeforeClass
+        fun setupParser() {
+            NfoParser.parserFactory = {
+                org.xmlpull.v1.XmlPullParserFactory.newInstance()
+                    .apply { isNamespaceAware = false }
+                    .newPullParser()
+            }
+        }
+    }
+
     @Test
     fun `标准 movie 根节点`() {
         val nfo = """

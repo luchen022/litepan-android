@@ -32,9 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
-import android.os.Build
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -86,19 +84,14 @@ fun EntryDetailScreen(
                 model = ImageRequest.Builder(LocalContext.current)
                     .data(File(background))
                     .crossfade(true)
+                    // 限制解码尺寸：全屏背景不需要原图分辨率。
+                    // 之前用 Modifier.blur 对整屏做 RenderEffect，大图会把
+                    // 内存翻倍占满，低端机直接 OOM 闪退。
+                    .size(1080)
                     .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    // 模糊在 Android 12+ 生效；低版本退化为清晰图 + 下方遮罩压暗
-                    .then(
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            Modifier.blur(18.dp)
-                        } else {
-                            Modifier
-                        }
-                    ),
+                modifier = Modifier.fillMaxSize(),
             )
         }
         // 渐变遮罩：让底部信息区有足够对比度
@@ -108,9 +101,9 @@ fun EntryDetailScreen(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Color.Black.copy(alpha = 0.35f),
-                            Color.Black.copy(alpha = 0.72f),
-                            Color.Black.copy(alpha = 0.92f),
+                            Color.Black.copy(alpha = 0.55f),
+                            Color.Black.copy(alpha = 0.82f),
+                            Color.Black.copy(alpha = 0.95f),
                         )
                     )
                 )
@@ -155,6 +148,7 @@ fun EntryDetailScreen(
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
                             .data(File(poster))
+                            .size(320)
                             .crossfade(true)
                             .build(),
                         contentDescription = title,
@@ -378,7 +372,8 @@ private fun ActorAvatar(name: String, thumb: String) {
             .background(Color.White.copy(alpha = 0.12f)),
         contentAlignment = Alignment.Center,
     ) {
-        if (thumb.isNotBlank()) {
+        // 网络头像可能地址非法，Coil 解析失败不该让页面崩掉，降级成首字
+        if (thumb.isNotBlank() && safeUrl(thumb)) {
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
                     .data(thumb)
@@ -418,3 +413,10 @@ private fun parseActors(json: String): List<UiActor> {
 }
 
 private data class UiActor(val name: String, val role: String, val thumb: String)
+
+/** 只允许 http/https，避免 file:// 或畸形地址让图片库抛异常 */
+private fun safeUrl(url: String): Boolean = runCatching {
+    val trimmed = url.trim()
+    trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true)
+}.getOrDefault(false)

@@ -25,6 +25,9 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.text.selection.SelectionContainer
+import top.literpan.app.BuildConfig
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,6 +66,9 @@ fun SettingsScreen(
     val ua by vm.userAgent.collectAsStateWithLifecycle()
     val intervalMs by vm.requestIntervalMs.collectAsStateWithLifecycle()
     var showInterval by remember { mutableStateOf(false) }
+    var showCrash by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    val crashLog = remember { top.literpan.app.data.CrashLogger.read(ctx) }
     val stats by vm.perAccountStats.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
 
@@ -185,7 +191,17 @@ fun SettingsScreen(
 
                 // 关于
                 SectionHeader("关于")
-                ItemRow(title = "版本信息", subtitle = "v1.0.0")
+                ItemRow(
+                    title = "版本信息",
+                    subtitle = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                )
+                ItemRow(
+                    title = "崩溃日志",
+                    subtitle = if (crashLog.isNullOrBlank()) "没有记录" else "有记录，点击查看",
+                    onClick = {
+                        if (!crashLog.isNullOrBlank()) showCrash = true
+                    },
+                )
                 ItemRow(
                     title = "开源许可",
                     subtitle = "基于 LitePan，PolyForm Noncommercial 1.0.0，禁止商用",
@@ -193,6 +209,39 @@ fun SettingsScreen(
             }
         }
         SnackbarHost(hostState = snackbar, modifier = Modifier.align(Alignment.BottomCenter))
+    }
+
+    if (showCrash && !crashLog.isNullOrBlank()) {
+        AlertDialog(
+            onDismissRequest = { showCrash = false },
+            title = { Text("崩溃日志") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            crashLog!!,
+                            fontSize = 11.sp,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCrash = false }) { Text("关闭") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        top.literpan.app.data.CrashLogger.clear(ctx)
+                        showCrash = false
+                    },
+                ) { Text("清除") }
+            },
+        )
     }
 
     if (showInterval) {

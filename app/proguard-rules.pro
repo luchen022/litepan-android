@@ -50,3 +50,29 @@
 # 保留行号便于排查线上问题
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# ----- XML Pull Parser -----
+# XmlPullParserFactory.newInstance() 通过 META-INF/services 或反射查找实现类。
+# R8 会把「没有直接被引用」的 service provider 当成死代码删掉，
+# 运行时 newInstance() 抛 XmlPullParserException / ClassNotFound。
+# 这是 release 包最容易出问题的地方之一。
+-keep class org.xmlpull.** { *; }
+-keep class net.sf.kxml.** { *; }
+-keepclassmembers class org.xmlpull.** { *; }
+-dontwarn org.xmlpull.**
+-dontwarn net.sf.kxml.**
+
+# ----- Coil -----
+# Coil 用反射构造 ImageLoader 与部分 fetcher
+-keep class coil.** { *; }
+-keepclassmembers class coil.** { *; }
+-dontwarn coil.**
+
+# ----- Compose 运行时 -----
+# Compose 通过反射查找 Composable 相关的元数据
+-keepclassmembers class androidx.compose.** { *; }
+-dontwarn androidx.compose.**
+
+# ----- Room 生成类 -----
+-keep class top.literpan.app.data.local.*_Impl { *; }
+-keepclassmembers class top.literpan.app.data.local.** { *; }

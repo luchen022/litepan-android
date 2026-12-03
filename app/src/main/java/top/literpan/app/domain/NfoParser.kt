@@ -1,7 +1,6 @@
 package top.literpan.app.domain
 
 import org.xmlpull.v1.XmlPullParser
-import org.xmlpull.v1.XmlPullParserFactory
 import java.io.StringReader
 
 /**
@@ -19,6 +18,20 @@ import java.io.StringReader
  * 支持字段兼容 TMM / Emby / Kodi / 常见的 jav scraper 输出。
  */
 object NfoParser {
+
+    /**
+     * XmlPullParser 的创建方式。
+     *
+     * 生产环境用 `android.util.Xml.newPullParser()`（Android 框架保证可用）；
+     * 单元测试里 android.util.Xml 是空实现（Stub!），会由测试代码替换成
+     * `XmlPullParserFactory.newInstance().newPullParser()`。
+     *
+     * 之前直接写 `XmlPullParserFactory.newInstance()` 是为了让单测跑起来，
+     * 但 release 包经过 R8 混淆后该工厂可能找不到实现类 —— 这是闪退隐患。
+     */
+    var parserFactory: () -> XmlPullParser = {
+        android.util.Xml.newPullParser()
+    }
 
     /** 解析 NFO 文本。 */
     fun parse(text: String): NfoData {
@@ -143,9 +156,7 @@ object NfoParser {
      * 否则会因为含子元素而抛异常。
      */
     private fun xmlPass(text: String, acc: Acc) {
-        val parser: XmlPullParser = XmlPullParserFactory.newInstance()
-            .apply { isNamespaceAware = false }
-            .newPullParser()
+        val parser: XmlPullParser = parserFactory()
         parser.setInput(StringReader(text))
 
         var inActor = false
