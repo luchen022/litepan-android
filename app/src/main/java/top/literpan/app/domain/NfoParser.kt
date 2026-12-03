@@ -17,8 +17,18 @@ import java.io.StringReader
  */
 object NfoParser {
 
-    /** 解析 NFO 文本。根节点必须是 movie 或 tvshow。 */
+    /**
+     * 解析 NFO 文本。
+     *
+     * **容错优先**：不同刮削工具（TMM、Emby、Kodi、tinyMediaManager）
+     * 输出的 NFO 差异很大 —— 根节点可能是 movie/tvshow/movieinfo，
+     * 也可能带 BOM、外层多包一层、甚至没有根节点直接给字段。
+     * 只要能从文本里找到 title / plot 就认为可用，不再强制根节点。
+     */
     fun parse(text: String): NfoData {
+        val cleaned = text.removePrefix("\uFEFF").trim()
+        if (cleaned.isEmpty()) throw NfoParseException("NFO 内容为空")
+
         val parser = Xml.newPullParser()
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
         parser.setInput(StringReader(text))
@@ -74,15 +84,19 @@ object NfoParser {
             event = parser.next()
         }
 
+        // 容错：不再强制根节点必须是 movie/tvshow。
+        // 只要解析到任何可用字段就算成功；root 为 tvshow 类关键词才判为剧集。
         val normalizedRoot = root?.lowercase()
-        if (normalizedRoot != "movie" && normalizedRoot != "tvshow") {
-            throw NfoParseException("NFO 根节点必须是 movie 或 tvshow，实际为 ${root ?: "空"}")
+        if (title.isBlank() && plot.isBlank() && tmdbId.isBlank() && actors.isEmpty()) {
+            throw NfoParseException(
+                "NFO 里没有找到 title / plot / tmdbid 等字段（根节点=${root ?: "无"}）"
+            )
         }
 
-        val mediaType = if (normalizedRoot == "tvshow") {
-            "tv"
-        } else {
-            "movie"
+        val mediaType = when {
+            normalizedRoot == "tvshow" || normalizedRoot == "tvseries" -> "tv"
+            normalizedRoot == "episodedetails" -> "tv"
+            else -> "movie"
         }
         return NfoData(
             mediaType = mediaType,
@@ -131,6 +145,13 @@ object NfoParser {
 
 class NfoParseException(message: String) : Exception(message)
 
+/** JSON 字符串转义，供 actorsJson 使用 */
+private fun escapeJson(raw: String): String = raw
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+    .replace("\n", "\\n")
+    .replace("\r", "\\r")
+
 data class NfoActor(
     val name: String,
     val role: String,
@@ -147,9 +168,15 @@ data class NfoData(
     val actors: List<NfoActor>,
 ) {
     val actorsJson: String
-        get() = actors.joinToString(
-            prefix = "[", postfix = "]", separator = ","
-        ) { a ->
-            """{"name":"${a.name.replace("\"", "\\\"")}","role":"${a.role.replace("\"", "\\\"")}"}"""
+        get() = actors.joinToString(prefix = "[", postfix = "]", separator = ",") { a ->
+            buildString {
+                append("{\"name\":\"")
+                append(escapeJson(a.name))
+                append("\",\"role\":\"")
+                append(escapeJson(a.role))
+                append("\",\"thumb\":\"")
+                append(escapeJson(a.thumb))
+                append("\"}")
+            }
         }
 }

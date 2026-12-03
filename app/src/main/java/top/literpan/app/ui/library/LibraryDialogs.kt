@@ -415,62 +415,6 @@ private fun ScanResultView(
     }
 }
 
-/** 条目详情：播放 + 元数据配置 */
-@Composable
-fun EntryDetailDialog(
-    entry: MediaEntryEntity,
-    vm: LibraryViewModel,
-    onDismiss: () -> Unit,
-    onPlay: () -> Unit,
-) {
-    var showManual by remember { mutableStateOf(false) }
-    var showNfoInput by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                entry.title.ifBlank { entry.remoteFileName },
-                style = MaterialTheme.typography.titleLarge,
-                fontSize = 20.sp,
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (entry.plot.isNotBlank()) {
-                    Text(
-                        entry.plot,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontSize = 15.sp,
-                    )
-                }
-                if (entry.metaState == MediaEntryEntity.META_NONE) {
-                    Text(
-                        "尚无元数据。可以用下面的按钮补上标题、简介与海报。",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onPlay) { Text("播放") }
-                TextButton(onClick = { showNfoInput = true }) { Text("NFO") }
-                TextButton(onClick = { showManual = true }) { Text("编辑") }
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
-    )
-
-    if (showManual) {
-        ManualMetaDialog(entry = entry, vm = vm, onDismiss = { showManual = false })
-    }
-    if (showNfoInput) {
-        NfoInputDialog(entry = entry, vm = vm, onDismiss = { showNfoInput = false })
-    }
-}
-
 /**
  * NFO 上传：当前用文本框粘贴 NFO 内容。
  * 接系统文件选择器需要 SAF（ActivityResultContracts.OpenDocument），见 README 未完成项。
@@ -512,7 +456,7 @@ private fun NfoInputDialog(entry: MediaEntryEntity, vm: LibraryViewModel, onDism
 }
 
 @Composable
-private fun ManualMetaDialog(entry: MediaEntryEntity, vm: LibraryViewModel, onDismiss: () -> Unit) {
+fun ManualMetaDialog(entry: MediaEntryEntity, vm: LibraryViewModel, onDismiss: () -> Unit) {
     var title by remember { mutableStateOf(entry.title.ifBlank { entry.remoteFileName }) }
     var year by remember { mutableStateOf(entry.year?.toString().orEmpty()) }
     var plot by remember { mutableStateOf(entry.plot) }

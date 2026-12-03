@@ -85,6 +85,7 @@ fun LibraryScreen(
     var showRename by remember { mutableStateOf(false) }
     var showLibraryMenu by remember { mutableStateOf(false) }
     var detailEntry by remember { mutableStateOf<MediaEntryEntity?>(null) }
+    var showEditFor by remember { mutableStateOf<MediaEntryEntity?>(null) }
 
     val currentLibrary = libraries.firstOrNull { it.id == selectedId }
 
@@ -274,17 +275,26 @@ fun LibraryScreen(
             LibraryFilesSheet(vm = vm, onDismiss = { vm.closeManager() })
         }
 
-        detailEntry?.let { entry ->
-            EntryDetailDialog(
-                entry = entry,
-                vm = vm,
-                onDismiss = { detailEntry = null },
-                onPlay = {
-                    detailEntry = null
-                    onPlayEntry(entry.id, entry.title.ifBlank { entry.remoteFileName })
-                },
-            )
-        }
+    }
+
+    // 详情页全屏覆盖（用 fanart 做背景的沉浸式界面）
+    detailEntry?.let { entry ->
+        // 数据变了要跟着刷新：从 VM 的列表里取最新那份
+        val latest = entries.firstOrNull { it.id == entry.id } ?: entry
+        EntryDetailScreen(
+            entry = latest,
+            onBack = { detailEntry = null },
+            onPlay = {
+                detailEntry = null
+                onPlayEntry(entry.id, entry.title.ifBlank { entry.remoteFileName })
+            },
+            onEdit = { showEditFor = entry },
+        )
+    }
+
+    showEditFor?.let { entry ->
+        val latest = entries.firstOrNull { it.id == entry.id } ?: entry
+        ManualMetaDialog(entry = latest, vm = vm, onDismiss = { showEditFor = null })
     }
 }
 

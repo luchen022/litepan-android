@@ -306,6 +306,8 @@ class LibraryRepository(
             val result = runCatching { fetchArtifacts(entry.id, artifacts, force) }
                 .getOrElse { FetchResult(0, listOf(it.message.orEmpty())) }
             if (result.successCount > 0) updated++
+            // NFO 失败要单独挑出来提示，否则「有图无信息」时用户完全不知道为什么
+            result.nfoError?.let { errors += "${v.name}: $it" }
             result.errors.take(1).forEach { errors += "${v.name}: $it" }
         }
 
@@ -360,6 +362,7 @@ class LibraryRepository(
             val dir = entryDir(entry.libraryId, entryId).apply { mkdirs() }
             val fetched = mutableListOf<String>()
             val errors = mutableListOf<String>()
+            var nfoError: String? = null
 
             var posterPath = entry.posterLocalPath
             var fanartPath = entry.fanartLocalPath
@@ -385,7 +388,10 @@ class LibraryRepository(
                     nfoPath = target.absolutePath
                     nfoRemoteId = art.fileId
                     fetched += art.name
-                }.onFailure { errors += "nfo: ${it.message}" }
+                }.onFailure {
+                    nfoError = "NFO 解析失败：${it.message}"
+                    errors += nfoError!!
+                }
             }
 
             // 关键：NFO 解析后重新读取，带上最新的 title/plot/metaState，
@@ -441,7 +447,7 @@ class LibraryRepository(
                     metaState = if (hasAnyLocalArtifact) META_NFO else latest.metaState,
                 )
             )
-            FetchResult(fetched.size, errors)
+            FetchResult(fetched.size, errors, nfoError)
         }
 
     /** 取直链并下载到内存。附件都很小（图片/文本），直接读进 byte 数组。 */
@@ -545,6 +551,8 @@ data class ArtifactSet(
 data class FetchResult(
     val successCount: Int,
     val errors: List<String>,
+    /** NFO 单独失败时置位，便于上层明确提示「有图但没解析出信息」 */
+    val nfoError: String? = null,
 )
 
 /** 目录级刮削同步结果 */
