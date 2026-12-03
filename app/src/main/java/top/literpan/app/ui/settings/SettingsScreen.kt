@@ -1,0 +1,419 @@
+package top.literpan.app.ui.settings
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import top.literpan.app.AppContainer
+import top.literpan.app.data.local.AccountEntity
+import top.literpan.app.data.local.LibraryEntity
+import top.literpan.app.data.settings.PlayerMode
+import top.literpan.app.data.settings.ThemeMode
+import top.literpan.app.ui.common.DangerousConfirmDialog
+import top.literpan.app.ui.common.formatBytes
+import androidx.compose.material3.Button
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    container: AppContainer,
+    vm: SettingsViewModel = viewModel { SettingsViewModel(container) },
+) {
+    val accounts by vm.accountList.collectAsStateWithLifecycle()
+    val libraries by vm.libraryList.collectAsStateWithLifecycle()
+    val theme by vm.themeMode.collectAsStateWithLifecycle()
+    val player by vm.playerMode.collectAsStateWithLifecycle()
+    val ua by vm.userAgent.collectAsStateWithLifecycle()
+    val stats by vm.perAccountStats.collectAsStateWithLifecycle()
+    val message by vm.message.collectAsStateWithLifecycle()
+
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(message) {
+        message?.let {
+            snackbar.showSnackbar(it)
+            vm.clearMessage()
+        }
+    }
+
+    var showTheme by remember { mutableStateOf(false) }
+    var showPlayer by remember { mutableStateOf(false) }
+    var showUa by remember { mutableStateOf(false) }
+    var deleteAccount by remember { mutableStateOf<AccountEntity?>(null) }
+    var clearDataAccount by remember { mutableStateOf<AccountEntity?>(null) }
+    var deleteLibrary by remember { mutableStateOf<LibraryEntity?>(null) }
+    var showOAuth by remember { mutableStateOf(false) }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            TopAppBar(title = { Text("设置") })
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                // 账号
+                SectionHeader("账号")
+                accounts.forEach { acc ->
+                    AccountRow(
+                        account = acc,
+                        stats = stats[acc.id],
+                        onClick = {
+                            if (acc.isDefault) return@AccountRow
+                            vm.setDefaultAccount(acc.id)
+                        },
+                        onDelete = { deleteAccount = acc },
+                        onClearData = { clearDataAccount = acc },
+                    )
+                }
+                if (accounts.isEmpty()) {
+                    ItemRow(title = "尚未添加账号", subtitle = "点下方按钮完成 115 授权")
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    Button(onClick = { showOAuth = true }) { Text("添加 115 账号") }
+                }
+
+                HorizontalDivider()
+
+                // 影视库管理
+                SectionHeader("影视库")
+                libraries.forEach { lib ->
+                    ItemRow(
+                        title = lib.name,
+                        subtitle = "账号：${accounts.firstOrNull { it.id == lib.accountId }?.name ?: "未知"}",
+                        onClick = { deleteLibrary = lib },
+                    )
+                }
+                if (libraries.isEmpty()) ItemRow(title = "还没有影视库", subtitle = "在影视库页新建")
+
+                HorizontalDivider()
+
+                // 目录数据
+                SectionHeader("目录数据")
+                val totalDirs = stats.values.sumOf { it.dirCount }
+                val totalItems = stats.values.sumOf { it.itemCount }
+                ItemRow(
+                    title = "$totalDirs 个目录 · $totalItems 个条目",
+                    subtitle = "目录数据是持久化数据，不会被「清除缓存」影响",
+                )
+
+                HorizontalDivider()
+
+                // 播放
+                SectionHeader("播放")
+                ItemRow(
+                    title = "播放器",
+                    subtitle = if (player == PlayerMode.INTERNAL) "内置播放器" else "外部播放器",
+                    onClick = { showPlayer = true },
+                )
+                ItemRow(
+                    title = "播放器 UA",
+                    subtitle = ua.take(48) + if (ua.length > 48) "…" else "",
+                    onClick = { showUa = true },
+                )
+
+                HorizontalDivider()
+
+                // 外观
+                SectionHeader("外观")
+                ItemRow(
+                    title = "主题模式",
+                    subtitle = when (theme) {
+                        ThemeMode.SYSTEM -> "跟随系统"
+                        ThemeMode.LIGHT -> "浅色"
+                        ThemeMode.DARK -> "深色"
+                    },
+                    onClick = { showTheme = true },
+                )
+
+                HorizontalDivider()
+
+                // 关于
+                SectionHeader("关于")
+                ItemRow(title = "版本信息", subtitle = "v1.0.0")
+                ItemRow(
+                    title = "开源许可",
+                    subtitle = "基于 LitePan，PolyForm Noncommercial 1.0.0，禁止商用",
+                )
+            }
+        }
+        SnackbarHost(hostState = snackbar, modifier = Modifier.align(Alignment.BottomCenter))
+    }
+
+    if (showOAuth) {
+        OAuthLoginDialog(
+            oauthClient = container.oauthClient,
+            onSuccess = { tokens ->
+                vm.onOAuthSuccess(tokens.accessToken, tokens.refreshToken, "115 账号")
+                showOAuth = false
+            },
+            onDismiss = { showOAuth = false },
+        )
+    }
+
+    if (showTheme) {
+        ChoiceDialog(
+            title = "主题模式",
+            options = listOf(
+                ThemeMode.SYSTEM to "跟随系统",
+                ThemeMode.LIGHT to "浅色",
+                ThemeMode.DARK to "深色",
+            ),
+            selected = theme,
+            onSelect = { vm.setTheme(it); showTheme = false },
+            onDismiss = { showTheme = false },
+        )
+    }
+
+    if (showPlayer) {
+        ChoiceDialog(
+            title = "播放器",
+            options = listOf(
+                PlayerMode.INTERNAL to "内置播放器",
+                PlayerMode.EXTERNAL to "外部播放器",
+            ),
+            selected = player,
+            onSelect = { vm.setPlayerMode(it); showPlayer = false },
+            onDismiss = { showPlayer = false },
+        )
+    }
+
+    if (showUa) {
+        AlertDialog(
+            onDismissRequest = { showUa = false },
+            title = { Text("播放器 UA") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(ua, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "UA 必须与取直链时一致，随意修改会导致 115 拒绝播放。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.resetUserAgent(); showUa = false }) { Text("恢复默认") }
+            },
+            dismissButton = { TextButton(onClick = { showUa = false }) { Text("关闭") } },
+        )
+    }
+
+    // 危险操作：5 秒倒计时确认
+    deleteAccount?.let { acc ->
+        val st = stats[acc.id]
+        val boundLibraries = libraries.count { it.accountId == acc.id }
+        DangerousConfirmDialog(
+            title = "删除账号「${acc.name}」？",
+            impacts = listOf(
+                "访问凭证与刷新令牌",
+                "已拉取的 ${st?.dirCount ?: 0} 个目录 / ${st?.itemCount ?: 0} 个条目",
+                "绑定该账号的 $boundLibraries 个影视库及其条目",
+                "对应的本地 NFO 与海报文件",
+            ),
+            confirmText = "确认删除",
+            onConfirm = { vm.deleteAccount(acc.id); deleteAccount = null },
+            onDismiss = { deleteAccount = null },
+        )
+    }
+
+    clearDataAccount?.let { acc ->
+        val st = stats[acc.id]
+        DangerousConfirmDialog(
+            title = "清空「${acc.name}」的目录数据？",
+            impacts = listOf(
+                "${st?.dirCount ?: 0} 个目录、${st?.itemCount ?: 0} 个条目将从本地删除",
+                "再次进入这些目录需要联网重新拉取",
+                "影视库条目与 NFO/海报不受影响",
+            ),
+            confirmText = "确认清空",
+            onConfirm = { vm.clearDirData(acc.id); clearDataAccount = null },
+            onDismiss = { clearDataAccount = null },
+        )
+    }
+
+    deleteLibrary?.let { lib ->
+        DangerousConfirmDialog(
+            title = "删除影视库「${lib.name}」？",
+            impacts = listOf(
+                "库内全部条目记录",
+                "本地 NFO 与海报文件",
+                "网盘上的原视频不受影响",
+            ),
+            confirmText = "确认删除",
+            onConfirm = { vm.deleteLibrary(lib.id); deleteLibrary = null },
+            onDismiss = { deleteLibrary = null },
+        )
+    }
+}
+
+@Composable
+private fun SectionHeader(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
+    )
+}
+
+@Composable
+private fun ItemRow(title: String, subtitle: String? = null, onClick: (() -> Unit)? = null) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (onClick != null) {
+            Icon(
+                Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AccountRow(
+    account: AccountEntity,
+    stats: top.literpan.app.data.DirStats?,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+    onClearData: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(account.name, style = MaterialTheme.typography.bodyLarge)
+                    if (account.isDefault) {
+                        Text(
+                            "  默认",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                val vip = account.vipName
+                val usage = if (account.totalBytes > 0) {
+                    "${formatBytes(account.usedBytes)} / ${formatBytes(account.totalBytes)}"
+                } else {
+                    "容量未获取"
+                }
+                Text(
+                    listOfNotNull(vip, usage).joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        if (expanded) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(onClick = onClick) { Text("设为默认") }
+                TextButton(onClick = onClearData) { Text("清空目录数据") }
+                TextButton(onClick = onDelete) { Text("删除账号") }
+            }
+            Text(
+                "已拉取 ${stats?.dirCount ?: 0} 个目录 / ${stats?.itemCount ?: 0} 个条目",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 16.dp, bottom = 12.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun <T> ChoiceDialog(
+    title: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                options.forEach { (value, label) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(value) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = value == selected, onClick = { onSelect(value) })
+                        Text(label)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
+}

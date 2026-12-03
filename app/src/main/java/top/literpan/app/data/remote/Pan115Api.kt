@@ -1,0 +1,406 @@
+package top.literpan.app.data.remote
+
+import com.squareup.moshi.Json
+import com.squareup.moshi.JsonClass
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+/**
+ * 115 Open API 客户端。
+ *
+ * 关键行为对齐 LitePan 源码：
+ * - 请求统一带 Bearer 令牌与浏览器 UA（transport.go:102-117）
+ * - 收到 401 时刷新一次令牌后重试原请求（transport.go:69-85）
+ * - 业务错误码映射：406 限流、430004 不存在（transport.go:231-245）
+ */
+class Pan115Api(
+    private val throttle: RequestThrottle = RequestThrottle(),
+    private val userAgentProvider: () -> String,
+    private val tokenProvider: () -> String?,
+    private val onTokenExpired: suspend () -> String?,
+) {
+
+    private val moshi: Moshi = Moshi.Builder().add(KotlinJsonAdapterFactory()).build()
+
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    // ---------------------------------------------------------------- 目录
+
+    suspend fun listFiles(
+        cid: String,
+        limit: Int,
+        offset: Int,
+        showDir: Boolean = true,
+    ): Pan115ListPage {
+        val query = "cid=${enc(cid)}&limit=$limit&offset=$offset&show_dir=${if (showDir) 1 else 0}"
+        val raw = request("GET", Pan115Protocol.PATH_LIST, query, null)
+        val env = decode<ListEnvelope>(raw) ?: return Pan115ListPage()
+        return Pan115ListPage(
+            count = env.data?.count ?: 0,
+            data = env.data?.data.orEmpty(),
+        )
+    }
+
+    /** 递归列目录：按 300 / 600 / 1000 递进分页（driver.go:120-196）。 */
+    suspend fun listFilesAll(cid: String, showDir: Boolean = true): List<Pan115FileEntry> {
+        val out = mutableListOf<Pan115FileEntry>()
+        var offset = 0
+        var pageNum = 0
+        var total = 0L
+        while (true) {
+            pageNum++
+            val limit = when (pageNum) {
+                1 -> Pan115Protocol.PAGE_FIRST
+                2 -> Pan115Protocol.PAGE_SECOND
+                else -> Pan115Protocol.PAGE_FOLLOW
+            }
+            val page = listFiles(cid, limit, offset, showDir)
+            if (pageNum == 1) total = page.count
+            if (page.data.isEmpty()) break
+            out += page.data.filterNot { it.isTrashed }
+            offset += page.data.size
+            if (total > 0 && out.size >= total) break
+            if (page.data.size < limit) break
+            if (out.size >= MAX_RECURSIVE_ITEMS) break
+        }
+        return out
+    }
+
+    suspend fun getFileInfo(fileId: String): Pan115FileEntry? {
+        val raw = request("GET", Pan115Protocol.PATH_FILE_INFO, "file_id=${enc(fileId)}", null)
+        // 该接口可能返回对象或单元素数组，两种都试
+        decode<FileInfoEnvelope>(raw)?.data?.let { return it }
+        val listType = Types.newParameterizedType(List::class.java, Pan115FileEntry::class.java)
+        val list = decodeWith<List<Pan115FileEntry>>(raw, listType)
+        return list?.firstOrNull()
+    }
+
+    suspend fun getUserInfo(): Pan115UserInfo {
+        val raw = request("GET", Pan115Protocol.PATH_USER_INFO, null, null)
+        val v = decode<UserInfoEnvelope>(raw)?.data ?: return Pan115UserInfo()
+        return Pan115UserInfo(
+            userId = v.userId,
+            userName = v.userName,
+            usedBytes = v.rtSpaceInfo?.allUse?.size ?: 0L,
+            totalBytes = v.rtSpaceInfo?.allTotal?.size ?: 0L,
+            vipName = v.vipInfo?.levelName.orEmpty(),
+        )
+    }
+
+    // ---------------------------------------------------------------- 直链
+
+    /**
+     * 取直链。UA 必须与实际播放的 UA 一致，否则 115 会拒绝（ops.go:54-75）。
+     */
+    suspend fun resolveDownloadUrl(
+        pickCode: String,
+        ua: String?,
+        fileName: String = "",
+    ): Pan115DownloadInfo {
+        val form = FormBody.Builder().add("pick_code", pickCode).build()
+        val raw = request("POST", Pan115Protocol.PATH_DOWNLOAD, null, form, extraUa = ua)
+        return parseDownloadPayload(raw, fileName)
+    }
+
+    // ---------------------------------------------------------------- 写操作
+
+    suspend fun deleteFiles(fileIds: List<String>) {
+        request("POST", Pan115Protocol.PATH_DELETE, null, idsForm("file_ids", fileIds))
+    }
+
+    suspend fun moveFiles(fileIds: List<String>, toCid: String) {
+        val form = idsForm("file_ids", fileIds).newBuilder().add("to_cid", toCid).build()
+        request("POST", Pan115Protocol.PATH_MOVE, null, form)
+    }
+
+    suspend fun copyFiles(fileIds: List<String>, pid: String) {
+        val form = idsForm("file_id", fileIds).newBuilder()
+            .add("pid", pid)
+            .add("nodupli", "0")
+            .build()
+        request("POST", Pan115Protocol.PATH_COPY, null, form)
+    }
+
+    suspend fun renameFile(fileId: String, newName: String) {
+        val form = FormBody.Builder()
+            .add("file_id", fileId)
+            .add("file_name", newName)
+            .build()
+        request("POST", Pan115Protocol.PATH_RENAME, null, form)
+    }
+
+    suspend fun createFolder(pid: String, name: String): String? {
+        val form = FormBody.Builder()
+            .add("pid", pid)
+            .add("file_name", name)
+            .build()
+        val raw = request("POST", Pan115Protocol.PATH_MKDIR, null, form)
+        val v = decode<MkdirEnvelope>(raw)?.data
+        return v?.cid?.ifBlank { null } ?: v?.fileId?.ifBlank { null }
+    }
+
+    // ---------------------------------------------------------------- 内部
+
+    private suspend fun request(
+        method: String,
+        path: String,
+        query: String?,
+        form: FormBody?,
+        extraUa: String? = null,
+    ): String = withContext(Dispatchers.IO) {
+        throttle.acquire()
+        val token = tokenProvider()
+        try {
+            execute(method, path, query, form, token, extraUa)
+        } catch (e: Pan115Exception) {
+            if (!e.isAuthExpired) throw e
+            // 刷新一次并重试原请求
+            val refreshed = onTokenExpired() ?: throw AuthExpiredException()
+            throttle.acquire()
+            execute(method, path, query, form, refreshed, extraUa)
+        }
+    }
+
+    /** 返回完整响应文本（含 state/code/data 外壳），由 decode 负责取 data 段。 */
+    private fun execute(
+        method: String,
+        path: String,
+        query: String?,
+        form: FormBody?,
+        token: String?,
+        extraUa: String?,
+    ): String {
+        val url = buildString {
+            append(Pan115Protocol.BASE_URL).append(path)
+            if (!query.isNullOrBlank()) append("?").append(query)
+        }
+        val body = form ?: if (method == "POST") FormBody.Builder().build() else null
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", extraUa ?: userAgentProvider())
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+        if (!token.isNullOrBlank()) builder.header("Authorization", "Bearer $token")
+        builder.method(method, body)
+
+        val resp = try {
+            client.newCall(builder.build()).execute()
+        } catch (e: IOException) {
+            throw RetryableException("网络请求失败：${e.message}", e)
+        }
+
+        resp.use { r ->
+            val text = r.body?.string().orEmpty()
+            when {
+                r.code == 401 -> throw AuthExpiredException()
+                r.code == 429 -> throw Pan115Exception(406, "请求过于频繁，请稍后重试", isRateLimited = true)
+                r.code != 200 -> throw Pan115Exception(0, "115 HTTP ${r.code}：${text.take(200)}")
+                text.isBlank() -> throw Pan115Exception(0, "115 返回空响应")
+            }
+            // 先校验外壳 state，避免业务失败被当成成功
+            val probe = runCatching { decode<StateProbe>(text) }.getOrNull()
+                ?: throw Pan115Exception(0, "115 返回非 JSON：${text.take(200)}")
+            if (!probe.isSuccess) {
+                throw mapError(probe.code ?: 0L, probe.message.orEmpty())
+            }
+            return text
+        }
+    }
+
+    private inline fun <reified T> decode(raw: String): T? {
+        if (raw.isBlank()) return null
+        return runCatching { moshi.adapter(T::class.java).fromJson(raw) }.getOrNull()
+    }
+
+    private fun <T> decodeWith(raw: String, type: java.lang.reflect.Type): T? {
+        if (raw.isBlank()) return null
+        return runCatching { moshi.adapter<T>(type).fromJson(raw) }.getOrNull()
+    }
+
+    private fun mapError(code: Long, msg: String): IOException {
+        val message = msg.ifBlank { "未知错误" }
+        return when {
+            code == Pan115Protocol.CODE_NOT_FOUND ->
+                Pan115Exception(code, "文件不存在（$code）：$message", isNotFound = true)
+            code == Pan115Protocol.CODE_RATE_LIMITED ->
+                Pan115Exception(code, "访问受限：$message", isRateLimited = true)
+            code.toString().startsWith("401") ->
+                Pan115Exception(code, "认证失败：$message", isAuthExpired = true)
+            else -> Pan115Exception(code, "115 API 错误（$code）：$message")
+        }
+    }
+
+    private fun parseDownloadPayload(raw: String, fileName: String): Pan115DownloadInfo {
+        if (raw.isBlank()) throw Pan115Exception(0, "115 未返回下载数据")
+
+        // 形态一：data 直接是 URL 字符串
+        decode<DownloadStringEnvelope>(raw)?.data?.let { url ->
+            if (url.startsWith("http")) return Pan115DownloadInfo(clean(url), 0, fileName)
+        }
+
+        // 形态二：data 是按 file_id 为键的对象，值内含 url
+        val mapType = Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+        val outer = decodeWith<Map<String, Any?>>(raw, mapType)
+            ?: throw Pan115Exception(0, "115 未返回有效下载链接")
+        val dataNode = outer["data"] ?: outer
+        val candidates = when (dataNode) {
+            is Map<*, *> -> dataNode.values
+            else -> listOf(dataNode)
+        }
+        for (value in candidates) {
+            val url = extractUrl(value) ?: continue
+            return Pan115DownloadInfo(
+                url = clean(url),
+                size = extractLong(value, "file_size") ?: 0L,
+                fileName = extractString(value, "file_name") ?: fileName,
+            )
+        }
+        throw Pan115Exception(0, "115 未返回有效下载链接")
+    }
+
+    /**
+     * 下载接口的 data 层级不稳定，递归找 url 字段。
+     * 实际形态可能是 { "file_id": { "url": { "url": "http..." } } }。
+     */
+    private fun extractUrl(value: Any?): String? {
+        return when (value) {
+            is String -> value.takeIf { it.startsWith("http") }
+            is Map<*, *> -> {
+                when (val direct = value["url"]) {
+                    is String -> direct.takeIf { it.startsWith("http") }
+                    is Map<*, *> -> (direct["url"] as? String)?.takeIf { it.startsWith("http") }
+                    else -> value.values.mapNotNull { extractUrl(it) }.firstOrNull()
+                }
+            }
+            else -> null
+        }
+    }
+
+    private fun extractLong(value: Any?, key: String): Long? {
+        val map = value as? Map<*, *> ?: return null
+        return when (val v = map[key]) {
+            is Number -> v.toLong()
+            is String -> v.trim().toLongOrNull()
+            else -> null
+        }
+    }
+
+    private fun extractString(value: Any?, key: String): String? {
+        val map = value as? Map<*, *> ?: return null
+        return (map[key] as? String)?.trim()?.ifBlank { null }
+    }
+
+    /** 去掉直链里可能夹带的空白与反引号 */
+    private fun clean(url: String): String = url.trim().trim('`').trimEnd('\u0000').trim()
+
+    private fun idsForm(key: String, ids: List<String>): FormBody =
+        FormBody.Builder().add(key, ids.joinToString(",")).build()
+
+    private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
+
+    companion object {
+        /** 单次递归列举的安全上限，避免超大目录吃满内存 */
+        const val MAX_RECURSIVE_ITEMS = 5000
+    }
+}
+
+// ---------------------------------------------------------------- Moshi DTO
+
+/** 通用外壳，只用来探测 state / code / message */
+@JsonClass(generateAdapter = false)
+data class StateProbe(
+    @Json(name = "state") val state: Any? = null,
+    @Json(name = "code") val code: Long? = null,
+    @Json(name = "message") val message: String? = null,
+) {
+    /** state 兼容 true / 1 / "true"（transport.go:205-222） */
+    val isSuccess: Boolean
+        get() = when (val v = state) {
+            null -> true
+            is Boolean -> v
+            is Number -> v.toInt() == 1
+            is String -> v.trim().equals("true", ignoreCase = true) || v.trim() == "1"
+            else -> false
+        }
+}
+
+@JsonClass(generateAdapter = false)
+data class ListEnvelope(
+    @Json(name = "state") val state: Any? = null,
+    @Json(name = "data") val data: ListPageData? = null,
+)
+
+@JsonClass(generateAdapter = false)
+data class ListPageData(
+    @Json(name = "count") val count: Long = 0,
+    @Json(name = "data") val data: List<Pan115FileEntry>? = null,
+)
+
+@JsonClass(generateAdapter = false)
+data class FileInfoEnvelope(
+    @Json(name = "state") val state: Any? = null,
+    @Json(name = "data") val data: Pan115FileEntry? = null,
+)
+
+@JsonClass(generateAdapter = false)
+data class DownloadStringEnvelope(
+    @Json(name = "state") val state: Any? = null,
+    @Json(name = "data") val data: String? = null,
+)
+
+@JsonClass(generateAdapter = false)
+data class MkdirEnvelope(
+    @Json(name = "state") val state: Any? = null,
+    @Json(name = "data") val data: MkdirData? = null,
+)
+
+@JsonClass(generateAdapter = false)
+data class MkdirData(
+    @Json(name = "cid") val cid: String? = null,
+    @Json(name = "file_id") val fileId: String? = null,
+    @Json(name = "file_name") val fileName: String? = null,
+)
+
+@JsonClass(generateAdapter = false)
+data class UserInfoEnvelope(
+    @Json(name = "state") val state: Any? = null,
+    @Json(name = "data") val data: UserInfoData? = null,
+)
+
+@JsonClass(generateAdapter = false)
+data class UserInfoData(
+    @Json(name = "user_id") val userId: Long = 0,
+    @Json(name = "user_name") val userName: String = "",
+    @Json(name = "rt_space_info") val rtSpaceInfo: RtSpaceData? = null,
+    @Json(name = "vip_info") val vipInfo: VipData? = null,
+)
+
+@JsonClass(generateAdapter = false)
+data class RtSpaceData(
+    @Json(name = "all_total") val allTotal: SpaceSize? = null,
+    @Json(name = "all_use") val allUse: SpaceSize? = null,
+)
+
+@JsonClass(generateAdapter = false)
+data class SpaceSize(
+    @Json(name = "size") val size: Long = 0,
+)
+
+@JsonClass(generateAdapter = false)
+data class VipData(
+    @Json(name = "level_name") val levelName: String = "",
+    @Json(name = "expire") val expire: Long = 0,
+)

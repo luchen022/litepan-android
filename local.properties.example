@@ -1,0 +1,3 @@
+sdk.dir=__SDK_DIR__
+
+# 由 GitHub Actions 通过环境变量提供，本地构建时由 Android Studio 自动生成 local.properties

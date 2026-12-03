@@ -1,0 +1,218 @@
+package top.literpan.app.data
+
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import top.literpan.app.data.local.AccountEntity
+import top.literpan.app.data.local.AppDatabase
+import top.literpan.app.data.local.CredentialStore
+import top.literpan.app.data.local.DirEntryEntity
+import top.literpan.app.data.remote.OAuthClient
+import top.literpan.app.data.remote.OAuthTokens
+import top.literpan.app.data.remote.Pan115Api
+import top.literpan.app.data.remote.RequestThrottle
+import top.literpan.app.data.settings.SettingsStore
+
+/**
+ * 账号仓库。负责凭证存储、按账号构建 API 客户端、令牌刷新。
+ */
+class AccountRepository(
+    context: Context,
+    private val db: AppDatabase,
+    private val credentialStore: CredentialStore,
+    private val oauthClient: OAuthClient,
+    private val settings: SettingsStore,
+) {
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val throttle = RequestThrottle()
+
+    /** UA 缓存，供同步的 tokenProvider 回调使用 */
+    @Volatile
+    private var cachedUserAgent: String = SettingsStore.DEFAULT_UA
+
+    init {
+        scope.launch {
+            runCatching {
+                settings.userAgent.collect { cachedUserAgent = it }
+            }
+        }
+    }
+
+    fun observeAccounts() = db.accountDao().observeAll()
+
+    suspend fun accounts(): List<AccountEntity> = db.accountDao().getAll()
+
+    suspend fun account(id: String): AccountEntity? = db.accountDao().get(id)
+
+    suspend fun defaultAccount(): AccountEntity? =
+        db.accountDao().getDefault() ?: db.accountDao().getAll().firstOrNull()
+
+    /** 创建账号：拿到 token 后立即拉一次用户信息，便于列表展示。 */
+    suspend fun createAccount(name: String, tokens: OAuthTokens): AccountEntity =
+        withContext(Dispatchers.IO) {
+            val id = java.util.UUID.randomUUID().toString()
+            credentialStore.save(id, tokens.accessToken, tokens.refreshToken)
+            val entity = AccountEntity(
+                id = id,
+                name = name.trim().ifBlank { "115 账号" },
+                createdAt = System.currentTimeMillis(),
+            )
+            db.accountDao().upsert(entity)
+            if (db.accountDao().getAll().size <= 1) {
+                db.accountDao().clearDefault()
+                db.accountDao().markDefault(id)
+            }
+            refreshProfile(id)
+            db.accountDao().get(id) ?: entity
+        }
+
+    suspend fun setDefault(accountId: String) {
+        db.accountDao().clearDefault()
+        db.accountDao().markDefault(accountId)
+    }
+
+    /** 删除账号：连带清理凭证、目录数据、绑定的库与条目。 */
+    suspend fun deleteAccount(accountId: String) = withContext(Dispatchers.IO) {
+        credentialStore.clear(accountId)
+        db.dirDao().clearByAccount(accountId)
+        db.libraryDao().getAll()
+            .filter { it.accountId == accountId }
+            .forEach { lib ->
+                db.libraryDao().deleteEntriesOfLibrary(lib.id)
+                db.libraryDao().delete(lib.id)
+            }
+        db.accountDao().delete(accountId)
+        if (db.accountDao().getDefault() == null) {
+            db.accountDao().getAll().firstOrNull()?.let { db.accountDao().markDefault(it.id) }
+        }
+    }
+
+    suspend fun refreshProfile(accountId: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            val info = apiFor(accountId).getUserInfo()
+            val existing = db.accountDao().get(accountId) ?: return@runCatching
+            db.accountDao().upsert(
+                existing.copy(
+                    nickname = info.userName.ifBlank { existing.nickname.orEmpty() }.ifBlank { null },
+                    vipName = info.vipName.ifBlank { null },
+                    usedBytes = info.usedBytes,
+                    totalBytes = info.totalBytes,
+                )
+            )
+        }
+        Unit
+    }
+
+    suspend fun refreshTokens(accountId: String): OAuthTokens? = withContext(Dispatchers.IO) {
+        val rt = credentialStore.refreshToken(accountId) ?: return@withContext null
+        val tokens = runCatching { oauthClient.refreshToken(rt) }.getOrNull() ?: return@withContext null
+        credentialStore.save(accountId, tokens.accessToken, tokens.refreshToken)
+        tokens
+    }
+
+    suspend fun hasCredentials(accountId: String): Boolean = credentialStore.hasCredentials(accountId)
+
+    /** 为某账号构建 API 客户端。token 过期时自动刷新并回写。 */
+    fun apiFor(accountId: String): Pan115Api = Pan115Api(
+        throttle = throttle,
+        userAgentProvider = { cachedUserAgent },
+        tokenProvider = { credentialStore.accessToken(accountId) },
+        onTokenExpired = { refreshTokens(accountId)?.accessToken },
+    )
+
+    suspend fun currentUserAgent(): String = runCatching { settings.userAgent.first() }
+        .getOrDefault(SettingsStore.DEFAULT_UA)
+}
+
+/** 目录仓库：持久化数据，不自动失效。 */
+class DirectoryRepository(
+    private val db: AppDatabase,
+    private val accounts: AccountRepository,
+) {
+    fun observeEntries(accountId: String, parentId: String) =
+        db.dirDao().observeEntries(accountId, parentId)
+
+    suspend fun cachedEntries(accountId: String, parentId: String) =
+        db.dirDao().getEntries(accountId, parentId)
+
+    suspend fun meta(accountId: String, parentId: String) =
+        db.dirDao().getMeta(accountId, parentId)
+
+    /**
+     * 加载目录。默认读数据库，不发请求。
+     * 只有 forceRefresh=true（用户点刷新）或 meta 为 dirty / 不存在时才请求。
+     */
+    suspend fun load(
+        accountId: String,
+        parentId: String,
+        forceRefresh: Boolean,
+    ): DirectoryLoadResult = withContext(Dispatchers.IO) {
+        val meta = db.dirDao().getMeta(accountId, parentId)
+        val cached = db.dirDao().getEntries(accountId, parentId)
+        val needFetch = forceRefresh || meta == null || meta.dirty
+        if (!needFetch) {
+            return@withContext DirectoryLoadResult(
+                entries = cached,
+                fromNetwork = false,
+                parentName = meta?.parentName.orEmpty(),
+            )
+        }
+        try {
+            val remote = accounts.apiFor(accountId).listFilesAll(parentId)
+            val mapped = remote.mapIndexed { index, e ->
+                DirEntryEntity(
+                    accountId = accountId,
+                    parentId = parentId,
+                    itemId = e.entryId,
+                    name = e.entryName,
+                    isDir = e.isDirectory,
+                    size = e.entrySize,
+                    pickCode = e.entryPickCode.ifBlank { null },
+                    sha1 = e.entrySha1.ifBlank { null },
+                    thumb = e.entryThumb.ifBlank { null },
+                    modifiedAt = e.entryModifiedAt,
+                    sortIndex = index,
+                )
+            }.filter { it.itemId.isNotBlank() && it.name.isNotBlank() }
+            db.dirDao().replaceEntries(accountId, parentId, "", mapped)
+            DirectoryLoadResult(entries = mapped, fromNetwork = true, parentName = "")
+        } catch (e: Exception) {
+            // 拉取失败保留已有数据，不破坏持久化内容
+            DirectoryLoadResult(
+                entries = cached,
+                fromNetwork = false,
+                parentName = meta?.parentName.orEmpty(),
+                error = e.message,
+            )
+        }
+    }
+
+    /** 写操作后标记 dirty，下次进入自动重新拉取。 */
+    suspend fun markDirty(accountId: String, parentId: String) {
+        db.dirDao().markDirty(accountId, parentId)
+    }
+
+    suspend fun clearByAccount(accountId: String) {
+        db.dirDao().clearByAccount(accountId)
+    }
+
+    suspend fun stats(accountId: String): DirStats =
+        DirStats(db.dirDao().countDirs(accountId), db.dirDao().countItems(accountId))
+
+    suspend fun statsAll(): DirStats =
+        DirStats(db.dirDao().countAllDirs(), db.dirDao().countAllItems())
+}
+
+data class DirectoryLoadResult(
+    val entries: List<DirEntryEntity>,
+    val fromNetwork: Boolean,
+    val parentName: String,
+    val error: String? = null,
+)
+
+data class DirStats(val dirCount: Int, val itemCount: Int)

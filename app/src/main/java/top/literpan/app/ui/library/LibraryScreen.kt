@@ -1,0 +1,209 @@
+package top.literpan.app.ui.library
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import java.io.File
+import top.literpan.app.AppContainer
+import top.literpan.app.data.local.MediaEntryEntity
+import top.literpan.app.ui.common.EmptyState
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LibraryScreen(
+    container: AppContainer,
+    vm: LibraryViewModel = viewModel { LibraryViewModel(container) },
+) {
+    val libraries by vm.libraries.collectAsStateWithLifecycle()
+    val selectedId by vm.selectedLibraryId.collectAsStateWithLifecycle()
+    val entries by vm.entries.collectAsStateWithLifecycle()
+    val message by vm.message.collectAsStateWithLifecycle()
+    val pickerOpen by vm.pickerOpen.collectAsStateWithLifecycle()
+
+    val snackbar = remember { SnackbarHostState() }
+    var showCreate by remember { mutableStateOf(false) }
+    var detailEntry by remember { mutableStateOf<MediaEntryEntity?>(null) }
+
+    LaunchedEffect(message) {
+        message?.let {
+            snackbar.showSnackbar(it)
+            vm.clearMessage()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            TopAppBar(
+                title = { Text("影视库") },
+                actions = {
+                    IconButton(onClick = { showCreate = true }) {
+                        Icon(Icons.Default.Add, contentDescription = "新建库")
+                    }
+                    IconButton(onClick = { vm.openPicker() }) {
+                        Icon(Icons.Default.Movie, contentDescription = "添加视频")
+                    }
+                },
+            )
+
+            if (libraries.isEmpty()) {
+                EmptyState(
+                    title = "还没有影视库",
+                    hint = "点右上角 + 新建一个库，绑定网盘账号与目录，然后用影片按钮添加视频。",
+                )
+            } else {
+                ScrollableTabRow(
+                    selectedTabIndex = libraries.indexOfFirst { it.id == selectedId }.coerceAtLeast(0),
+                    edgePadding = 12.dp,
+                ) {
+                    libraries.forEach { lib ->
+                        Tab(
+                            selected = lib.id == selectedId,
+                            onClick = { vm.selectLibrary(lib.id) },
+                            text = { Text(lib.name) },
+                        )
+                    }
+                }
+
+                if (entries.isEmpty()) {
+                    EmptyState(
+                        title = "这个库还没有内容",
+                        hint = "点右上角影片按钮，从网盘选择视频入库。",
+                    )
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(entries, key = { it.id }) { entry ->
+                            EntryCard(entry = entry, onClick = { detailEntry = entry })
+                        }
+                    }
+                }
+            }
+        }
+
+        SnackbarHost(
+            hostState = snackbar,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
+
+        if (showCreate) {
+            CreateLibraryDialog(
+                container = container,
+                onDismiss = { showCreate = false },
+                onCreate = { name, accountId, rootId ->
+                    vm.createLibrary(name, accountId, rootId)
+                    showCreate = false
+                },
+            )
+        }
+
+        if (pickerOpen) {
+            AddVideoSheet(vm = vm, onDismiss = { vm.closePicker() })
+        }
+
+        detailEntry?.let { entry ->
+            EntryDetailDialog(
+                entry = entry,
+                vm = vm,
+                onDismiss = { detailEntry = null },
+            )
+        }
+    }
+}
+
+@Composable
+private fun EntryCard(entry: MediaEntryEntity, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            val poster = entry.posterLocalPath?.takeIf { File(it).exists() }
+            if (poster != null) {
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(File(poster))
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = entry.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(
+                    Icons.Default.Movie,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Text(
+            text = entry.title.ifBlank { entry.remoteFileName },
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(6.dp),
+        )
+        if (entry.metaState == MediaEntryEntity.META_NONE) {
+            Text(
+                "待配置",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 6.dp, bottom = 6.dp),
+            )
+        }
+    }
+}
