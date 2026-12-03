@@ -515,6 +515,7 @@ class LibraryRepository(
                 year = parsed.year,
                 plot = parsed.plot,
                 actorsJson = parsed.actorsJson,
+                metaJson = parsed.extra.toJson(),
                 tmdbId = parsed.tmdbId,
                 season = season,
                 episode = episode,
@@ -572,3 +573,20 @@ data class AddResult(
     val artifactCount: Int,
     val errors: List<String>,
 )
+
+/** Map -> 扁平 JSON，供 metaJson 使用 */
+private fun Map<String, String>.toJson(): String =
+    entries.joinToString(prefix = "{", postfix = "}", separator = ",") { (k, v) ->
+        "\"${top.literpan.app.domain.escapeJson(k)}\":\"${top.literpan.app.domain.escapeJson(v)}\""
+    }
+
+/** JSON -> Map */
+fun parseMetaJson(json: String): Map<String, String> {
+    if (json.isBlank() || json == "{}") return emptyMap()
+    val re = Regex("\"(.+?)\":\"(.+?)\"(?=,|})")
+    return re.findAll(json)
+        .associate { m ->
+            top.literpan.app.domain.unescapeJson(m.groupValues[1]) to
+                top.literpan.app.domain.unescapeJson(m.groupValues[2])
+        }
+}

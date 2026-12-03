@@ -47,6 +47,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import java.io.File
 import top.literpan.app.data.local.MediaEntryEntity
+import top.literpan.app.data.parseMetaJson
 
 /**
  * 条目详情页 —— 全屏沉浸式。
@@ -73,6 +74,7 @@ fun EntryDetailScreen(
     }
 
     val actors = remember(entry.actorsJson) { parseActors(entry.actorsJson) }
+    val meta = remember(entry.metaJson) { parseMetaJson(entry.metaJson) }
     val title = entry.title.ifBlank { entry.remoteFileName }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -172,16 +174,27 @@ fun EntryDetailScreen(
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    // 原名（与标题不同时展示）
+                    val originalTitle = meta["originalTitle"].orEmpty()
+                    if (originalTitle.isNotBlank() && originalTitle != title) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            originalTitle,
+                            color = Color.White.copy(alpha = 0.6f),
+                            fontSize = 13.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        meta["rating"]?.let { MetaChip("★ $it") }
                         entry.year?.let { MetaChip("$it") }
                         MetaChip(if (entry.mediaType == MediaEntryEntity.MEDIA_TV) "剧集" else "电影")
-                        entry.season?.let { s ->
-                            MetaChip("S${s}" + (entry.episode?.let { e -> "E$e" } ?: ""))
-                        }
+                        meta["runtime"]?.let { MetaChip("${it}分钟") }
                     }
                     Spacer(Modifier.height(10.dp))
                     Text(
@@ -210,6 +223,35 @@ fun EntryDetailScreen(
             }
 
             Spacer(Modifier.height(22.dp))
+
+            // 类型 / 导演 / 发行
+            val infoRows = buildList {
+                meta["genre"]?.takeIf { it.isNotBlank() }?.let { add("类型" to it) }
+                meta["director"]?.takeIf { it.isNotBlank() }?.let { add("导演" to it) }
+                meta["studio"]?.takeIf { it.isNotBlank() }?.let { add("制作" to it) }
+                meta["premiered"]?.takeIf { it.isNotBlank() }?.let { add("发行" to it) }
+                meta["num"]?.takeIf { it.isNotBlank() }?.let { add("番号" to it) }
+            }
+            if (infoRows.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    infoRows.forEach { (label, value) ->
+                        Row {
+                            Text(
+                                label,
+                                color = Color.White.copy(alpha = 0.5f),
+                                fontSize = 12.sp,
+                                modifier = Modifier.width(44.dp),
+                            )
+                            Text(
+                                value,
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
+            }
 
             // 简介
             if (entry.plot.isNotBlank()) {

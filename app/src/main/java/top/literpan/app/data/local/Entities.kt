@@ -113,6 +113,8 @@ data class MediaEntryEntity(
     val year: Int? = null,
     val plot: String = "",
     val actorsJson: String = "[]",
+    /** NFO 额外字段（原名/评分/时长/导演/类型/发行日期等），JSON 存 */
+    val metaJson: String = "{}",
     val tmdbId: String? = null,
     val addedAt: Long = System.currentTimeMillis(),
     val lastVerifiedAt: Long = 0L,

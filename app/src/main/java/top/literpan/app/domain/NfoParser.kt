@@ -7,106 +7,77 @@ import java.io.StringReader
 /**
  * NFO 解析与生成。
  *
- * 结构对齐 LitePan internal/strmscrape/nfo.go:12-27：
- *   <movie> 或 <tvshow>
- *     <title> <year> <tmdbid> <plot>
- *     <actor><name><role><order><thumb></actor>
+ * 现实中各种刮削工具产出的 NFO 差异极大，而且**经常不是合法 XML**
+ * （未闭合的 `<tag>`、重复属性、CDATA 混排都很常见）。
+ * 因此这里采用双通道：
  *
- * 只用 NFO 的数据，不做任何推断。
+ * 1. **XML 通道**：标准解析，能拿到嵌套结构（actor/set）。中途出错也保留
+ *    已经读到的字段 —— 不能因为一个标签没闭合就把整份文件丢掉。
+ * 2. **正则通道**：用正则再扫一遍原文，补齐 XML 没读到的字段。
+ *    这一步同时解决「文档不是合法 XML」「字段名不认识」两类问题。
+ *
+ * 支持字段兼容 TMM / Emby / Kodi / 常见的 jav scraper 输出。
  */
 object NfoParser {
 
-    /**
-     * 解析 NFO 文本。
-     *
-     * **容错优先**：不同刮削工具（TMM、Emby、Kodi、tinyMediaManager）
-     * 输出的 NFO 差异很大 —— 根节点可能是 movie/tvshow/movieinfo，
-     * 也可能带 BOM、外层多包一层、甚至没有根节点直接给字段。
-     * 只要能从文本里找到 title / plot 就认为可用，不再强制根节点。
-     */
+    /** 解析 NFO 文本。 */
     fun parse(text: String): NfoData {
         val cleaned = text.removePrefix("\uFEFF").trim()
         if (cleaned.isEmpty()) throw NfoParseException("NFO 内容为空")
 
-        // 用 JDK 的 XmlPullParserFactory，而不是 android.util.Xml ——
-        // 后者在 JVM 单元测试里是空实现（Stub!），无法测试
-        val parser = XmlPullParserFactory.newInstance()
-            .apply { isNamespaceAware = false }
-            .newPullParser()
-        parser.setInput(StringReader(cleaned))
+        val acc = Acc()
 
-        var root: String? = null
-        var title = ""
-        var yearText = ""
-        var tmdbId = ""
-        var plot = ""
-        val actors = mutableListOf<NfoActor>()
+        // 1) XML 通道。包在 runCatching 里：格式坏了也要保留已读到的字段
+        runCatching { xmlPass(cleaned, acc) }
 
-        var inActor = false
-        var actorName = ""
-        var actorRole = ""
-        var actorOrder = 0
-        var actorThumb = ""
+        // 2) 正则通道，只填空缺，不覆盖 XML 已读到的值
+        loosePass(cleaned, acc)
 
-        var event = parser.eventType
-        while (event != XmlPullParser.END_DOCUMENT) {
-            when (event) {
-                XmlPullParser.START_TAG -> {
-                    val name = parser.name.lowercase()
-                    if (root == null) root = name
-                    when (name) {
-                        "actor" -> {
-                            inActor = true
-                            actorName = ""; actorRole = ""; actorOrder = 0; actorThumb = ""
-                        }
-                        "name" -> if (inActor) actorName = parser.nextText().trim()
-                        "role" -> if (inActor) actorRole = parser.nextText().trim()
-                        "order" -> if (inActor) actorOrder = parser.nextText().trim().toIntOrNull() ?: 0
-                        "thumb" -> if (inActor) actorThumb = parser.nextText().trim()
-                        "title" -> if (!inActor) title = parser.nextText().trim()
-                        "year" -> if (!inActor) yearText = parser.nextText().trim()
-                        "tmdbid" -> if (!inActor) tmdbId = parser.nextText().trim()
-                        "plot" -> if (!inActor) plot = parser.nextText().trim()
-                    }
-                }
-                XmlPullParser.END_TAG -> {
-                    if (parser.name.equals("actor", ignoreCase = true)) {
-                        inActor = false
-                        if (actorName.isNotBlank()) {
-                            actors += NfoActor(
-                                name = actorName,
-                                role = actorRole,
-                                order = actorOrder,
-                                thumb = actorThumb,
-                            )
-                        }
-                    }
-                }
-            }
-            event = parser.next()
+        val hasAnything = acc.title.isNotBlank() ||
+            acc.plot.isNotBlank() ||
+            acc.outline.isNotBlank() ||
+            acc.tmdbId.isNotBlank() ||
+            acc.actors.isNotEmpty()
+        if (!hasAnything) {
+            throw NfoParseException("没有解析出任何可用字段（title / plot / actor 均为空）")
         }
 
-        // 容错：不再强制根节点必须是 movie/tvshow。
-        // 只要解析到任何可用字段就算成功；root 为 tvshow 类关键词才判为剧集。
-        val normalizedRoot = root?.lowercase()
-        if (title.isBlank() && plot.isBlank() && tmdbId.isBlank() && actors.isEmpty()) {
-            throw NfoParseException(
-                "NFO 里没有找到 title / plot / tmdbid 等字段（根节点=${root ?: "无"}）"
-            )
-        }
-
-        val mediaType = when {
-            normalizedRoot == "tvshow" || normalizedRoot == "tvseries" -> "tv"
-            normalizedRoot == "episodedetails" -> "tv"
+        val type = when (acc.root?.lowercase()) {
+            "tvshow", "tvseries", "episodedetails" -> "tv"
             else -> "movie"
         }
+
+        // plot 优先级：plot > outline > originalplot
+        val plot = acc.plot.ifBlank { acc.outline }.ifBlank { acc.originalPlot }
+
+        val extra = buildMap {
+            if (acc.originalTitle.isNotBlank() && acc.originalTitle != acc.title) {
+                put("originalTitle", acc.originalTitle)
+            }
+            if (acc.tagline.isNotBlank()) put("tagline", acc.tagline)
+            if (acc.runtime.isNotBlank()) put("runtime", acc.runtime)
+            if (acc.director.isNotBlank()) put("director", acc.director)
+            if (acc.genres.isNotEmpty()) put("genre", acc.genres.joinToString("/"))
+            if (acc.rating.isNotBlank()) put("rating", acc.rating)
+            if (acc.premiered.isNotBlank()) put("premiered", acc.premiered)
+            if (acc.studio.isNotBlank()) put("studio", acc.studio)
+            if (acc.num.isNotBlank()) put("num", acc.num)
+            if (acc.countryCode.isNotBlank()) put("countryCode", acc.countryCode)
+            if (acc.mpaa.isNotBlank()) put("mpaa", acc.mpaa)
+            if (acc.trailer.isNotBlank()) put("trailer", acc.trailer)
+            if (acc.setName.isNotBlank()) put("set", acc.setName)
+            if (acc.series.isNotBlank()) put("series", acc.series)
+        }
+
         return NfoData(
-            mediaType = mediaType,
-            title = title,
-            year = yearText.toIntOrNull(),
+            mediaType = type,
+            title = acc.title,
+            originalTitle = acc.originalTitle,
+            year = acc.year.toIntOrNull() ?: acc.premiered.take(4).toIntOrNull(),
             plot = plot,
-            tmdbId = tmdbId.ifBlank { null },
-            actors = actors,
+            tmdbId = acc.tmdbId.ifBlank { null },
+            actors = acc.actors,
+            extra = extra,
         )
     }
 
@@ -137,6 +108,219 @@ object NfoParser {
         return sb.toString()
     }
 
+    // ------------------------------------------------------------------ 内部
+
+    /** 解析过程中的累加器 */
+    private class Acc {
+        var root: String? = null
+        var title = ""
+        var originalTitle = ""
+        var year = ""
+        var tmdbId = ""
+        var plot = ""
+        var outline = ""
+        var originalPlot = ""
+        var tagline = ""
+        var runtime = ""
+        var director = ""
+        var rating = ""
+        var premiered = ""
+        var studio = ""
+        var num = ""
+        var countryCode = ""
+        var mpaa = ""
+        var trailer = ""
+        var setName = ""
+        var series = ""
+        val genres = mutableListOf<String>()
+        val actors = mutableListOf<NfoActor>()
+    }
+
+    /**
+     * 标准 XML 解析。
+     *
+     * 只对**叶子标签**调用 nextText()，容器标签（actor/set/tag/ratings）不调用，
+     * 否则会因为含子元素而抛异常。
+     */
+    private fun xmlPass(text: String, acc: Acc) {
+        val parser: XmlPullParser = XmlPullParserFactory.newInstance()
+            .apply { isNamespaceAware = false }
+            .newPullParser()
+        parser.setInput(StringReader(text))
+
+        var inActor = false
+        var inSet = false
+        var actorName = ""
+        var actorRole = ""
+        var actorOrder = 0
+        var actorThumb = ""
+
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> {
+                    val tag = parser.name.lowercase()
+                    if (acc.root == null) acc.root = tag
+                    when (tag) {
+                        "actor" -> {
+                            inActor = true
+                            actorName = ""; actorRole = ""; actorOrder = 0; actorThumb = ""
+                        }
+                        "set" -> inSet = true
+                        "name" -> when {
+                            inActor -> actorName = parser.safeText()
+                            inSet -> acc.setName = parser.safeText()
+                        }
+                        "role" -> if (inActor) actorRole = parser.safeText()
+                        "order" -> if (inActor) actorOrder = parser.safeText().toIntOrNull() ?: 0
+                        "thumb" -> if (inActor) actorThumb = parser.safeText()
+                        "title" -> if (!inActor) acc.title = parser.safeText()
+                        "originaltitle" -> if (!inActor) acc.originalTitle = parser.safeText()
+                        "tagline" -> acc.tagline = parser.safeText()
+                        "year" -> acc.year = parser.safeText()
+                        "tmdbid" -> acc.tmdbId = parser.safeText()
+                        "plot" -> if (!inActor) acc.plot = parser.safeText()
+                        "outline" -> if (!inActor) acc.outline = parser.safeText()
+                        "originalplot" -> if (!inActor) acc.originalPlot = parser.safeText()
+                        "runtime" -> acc.runtime = parser.safeText()
+                        "director" -> acc.director = parser.safeText()
+                        "genre" -> parser.safeText().let { if (it.isNotBlank()) acc.genres += it }
+                        "rating" -> {
+                            // ratings 容器里也有 <rating name=...>，只取顶层数字型评分
+                            val v = parser.safeText()
+                            if (v.isNotBlank() && v.toDoubleOrNull() != null && acc.rating.isBlank()) {
+                                acc.rating = v
+                            }
+                        }
+                        "premiered", "releasedate", "release" ->
+                            if (acc.premiered.isBlank()) acc.premiered = parser.safeText()
+                        "studio", "maker", "publisher", "label" ->
+                            if (acc.studio.isBlank()) acc.studio = parser.safeText()
+                        "num" -> acc.num = parser.safeText()
+                        "countrycode" -> acc.countryCode = parser.safeText()
+                        "mpaa", "customrating" ->
+                            if (acc.mpaa.isBlank()) acc.mpaa = parser.safeText()
+                        "trailer" -> acc.trailer = parser.safeText()
+                        "series" -> acc.series = parser.safeText()
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    when (parser.name.lowercase()) {
+                        "actor" -> {
+                            inActor = false
+                            if (actorName.isNotBlank()) {
+                                acc.actors += NfoActor(actorName, actorRole, actorOrder, actorThumb)
+                            }
+                        }
+                        "set" -> inSet = false
+                    }
+                }
+            }
+            event = parser.next()
+        }
+    }
+
+    /** 只对叶子标签取文本；遇到容器标签返回空，避免抛异常 */
+    private fun XmlPullParser.safeText(): String = runCatching {
+        decodeXmlEntities(nextText()).trim()
+    }.getOrDefault("")
+
+    /**
+     * 正则通道：补齐 XML 通道没读到的字段。
+     *
+     * 同时兼容 CDATA 与纯文本两种写法，且不要求文档是合法 XML。
+     */
+    private fun loosePass(text: String, acc: Acc) {
+        fun fill(current: String, vararg tags: String): String {
+            if (current.isNotBlank()) return current
+            for (t in tags) {
+                val v = tagText(text, t)
+                if (v.isNotBlank()) return v
+            }
+            return current
+        }
+
+        acc.title = fill(acc.title, "title")
+        acc.originalTitle = fill(acc.originalTitle, "originaltitle", "sorttitle")
+        acc.plot = fill(acc.plot, "plot")
+        acc.outline = fill(acc.outline, "outline")
+        acc.originalPlot = fill(acc.originalPlot, "originalplot")
+        acc.tagline = fill(acc.tagline, "tagline")
+        acc.year = fill(acc.year, "year")
+        acc.tmdbId = fill(acc.tmdbId, "tmdbid")
+        acc.runtime = fill(acc.runtime, "runtime")
+        acc.director = fill(acc.director, "director")
+        acc.rating = fill(acc.rating, "rating")
+        acc.premiered = fill(acc.premiered, "premiered", "releasedate", "release")
+        acc.studio = fill(acc.studio, "studio", "maker", "publisher", "label")
+        acc.num = fill(acc.num, "num")
+        acc.countryCode = fill(acc.countryCode, "countrycode")
+        acc.mpaa = fill(acc.mpaa, "mpaa", "customrating")
+        acc.trailer = fill(acc.trailer, "trailer")
+        acc.series = fill(acc.series, "series")
+
+        // set 里的 name 单独取，避免和 actor 的 name 混淆
+        if (acc.setName.isBlank()) {
+            val setBlock = Regex("<set>([\\s\\S]*?)</set>", RegexOption.IGNORE_CASE)
+                .find(text)?.groupValues?.get(1)
+            if (setBlock != null) acc.setName = tagText(setBlock, "name")
+        }
+
+        if (acc.genres.isEmpty()) {
+            Regex(
+                "<genre>\\s*(?:<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>|([\\s\\S]*?))\\s*</genre>",
+                RegexOption.IGNORE_CASE,
+            )
+                .findAll(text)
+                .map { decodeXmlEntities(it.groupValues[1].ifBlank { it.groupValues[2] }).trim() }
+                .filter { it.isNotBlank() }
+                .forEach { acc.genres += it }
+        }
+
+        if (acc.actors.isEmpty()) {
+            Regex("<actor>([\\s\\S]*?)</actor>", RegexOption.IGNORE_CASE)
+                .findAll(text)
+                .forEach { m ->
+                    val block = m.groupValues[1]
+                    val name = tagText(block, "name")
+                    if (name.isNotBlank()) {
+                        acc.actors += NfoActor(
+                            name = name,
+                            role = tagText(block, "role"),
+                            order = tagText(block, "order").toIntOrNull() ?: 0,
+                            thumb = tagText(block, "thumb"),
+                        )
+                    }
+                }
+        }
+    }
+
+    /** 取某个标签的文本，兼容 CDATA 与普通文本 */
+    private fun tagText(text: String, tag: String): String {
+        val re = Regex(
+            "<$tag>\\s*(?:<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>|([\\s\\S]*?))\\s*</$tag>",
+            RegexOption.IGNORE_CASE,
+        )
+        val m = re.find(text) ?: return ""
+        // 组 1 是 CDATA 内容，组 2 是普通文本；两者互斥
+        val raw = m.groupValues[1].ifBlank { m.groupValues[2] }
+        return decodeXmlEntities(raw).trim()
+    }
+
+    /** 解码 XML 实体，正则通道拿到的是原文，必须还原 */
+    private fun decodeXmlEntities(raw: String): String {
+        if ('&' !in raw) return raw
+        return raw
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&")
+            .replace(Regex("&#(\\d+);")) { m ->
+                m.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: m.value
+            }
+    }
+
     private fun escape(raw: String): String = raw
         .replace("&", "&amp;")
         .replace("<", "&lt;")
@@ -146,13 +330,6 @@ object NfoParser {
 }
 
 class NfoParseException(message: String) : Exception(message)
-
-/** JSON 字符串转义，供 actorsJson 使用 */
-private fun escapeJson(raw: String): String = raw
-    .replace("\\", "\\\\")
-    .replace("\"", "\\\"")
-    .replace("\n", "\\n")
-    .replace("\r", "\\r")
 
 data class NfoActor(
     val name: String,
@@ -164,10 +341,13 @@ data class NfoActor(
 data class NfoData(
     val mediaType: String,
     val title: String,
+    val originalTitle: String = "",
     val year: Int?,
     val plot: String,
     val tmdbId: String?,
     val actors: List<NfoActor>,
+    /** 额外字段（originalTitle/tagline/runtime/director/genre/rating/premiered/studio/num 等） */
+    val extra: Map<String, String> = emptyMap(),
 ) {
     val actorsJson: String
         get() = actors.joinToString(prefix = "[", postfix = "]", separator = ",") { a ->
@@ -181,4 +361,31 @@ data class NfoData(
                 append("\"}")
             }
         }
+}
+
+/** JSON 字符串转义，供 actorsJson / metaJson 使用 */
+fun escapeJson(raw: String): String = raw
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+    .replace("\n", "\\n")
+    .replace("\r", "\\r")
+    .replace("\t", "\\t")
+
+fun unescapeJson(raw: String): String = buildString {
+    var i = 0
+    while (i < raw.length) {
+        val c = raw[i]
+        if (c == '\\' && i + 1 < raw.length) {
+            when (val n = raw[i + 1]) {
+                'n' -> { append('\n'); i += 2 }
+                'r' -> { append('\r'); i += 2 }
+                't' -> { append('\t'); i += 2 }
+                '"' -> { append('"'); i += 2 }
+                '\\' -> { append('\\'); i += 2 }
+                else -> { append(n); i += 2 }
+            }
+        } else {
+            append(c); i++
+        }
+    }
 }

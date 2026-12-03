@@ -118,6 +118,83 @@ class NfoToleranceTest {
     }
 
     @Test
+    fun `未闭合的 tag 标签不应让整份文件失效`() {
+        // 用户真实的 NFO：<tag> 开了没关，后面又有 <genre>，
+        // 这是非法 XML，之前会导致整份丢弃
+        val nfo = """
+            <?xml version="1.0" encoding="UTF-8" ?>
+            <movie>
+              <title><![CDATA[标题]]></title>
+              <originaltitle><![CDATA[原标题]]></originaltitle>
+              <year>2020</year>
+              <plot><![CDATA[「XXX」简介]]></plot>
+              <outline><![CDATA[「XXXX」简介]]></outline>
+              <runtime>120</runtime>
+              <director>XC</director>
+              <rating>8.1</rating>
+              <premiered>2020-01-18</premiered>
+              <num>SSNI-674</num>
+              <studio>S1 NO.1 STYLE</studio>
+              <tag>
+              <genre></genre>
+              <actor>
+                <name>演员</name>
+                <type>Actor</type>
+              </actor>
+            </movie>
+        """.trimIndent()
+        val d = NfoParser.parse(nfo)
+        assertEquals("标题", d.title)
+        assertEquals("原标题", d.originalTitle)
+        assertEquals(2020, d.year)
+        assertEquals("「XXX」简介", d.plot)
+        assertEquals("8.1", d.extra["rating"])
+        assertEquals("120", d.extra["runtime"])
+        assertEquals("XC", d.extra["director"])
+        assertEquals("SSNI-674", d.extra["num"])
+        assertEquals("S1 NO.1 STYLE", d.extra["studio"])
+        assertEquals("2020-01-18", d.extra["premiered"])
+        assertEquals(1, d.actors.size)
+        assertEquals("演员", d.actors[0].name)
+    }
+
+    @Test
+    fun `plot 为空时回退到 outline`() {
+        val nfo = """
+            <movie>
+              <title>只有 outline</title>
+              <outline>这是大纲文本</outline>
+            </movie>
+        """.trimIndent()
+        val d = NfoParser.parse(nfo)
+        assertEquals("这是大纲文本", d.plot)
+    }
+
+    @Test
+    fun `没有 year 时从 premiered 提取年份`() {
+        val nfo = """
+            <movie>
+              <title>无年份</title>
+              <premiered>2019-05-01</premiered>
+            </movie>
+        """.trimIndent()
+        assertEquals(2019, NfoParser.parse(nfo).year)
+    }
+
+    @Test
+    fun `CDATA 与实体混合的文本能正确解码`() {
+        val nfo = """
+            <movie>
+              <title><![CDATA[A &amp; B]]></title>
+              <plot>5 &lt; 10 &amp;&amp; ok</plot>
+            </movie>
+        """.trimIndent()
+        val d = NfoParser.parse(nfo)
+        assertEquals("A & B", d.title)
+        assertTrue(d.plot.contains("<") && d.plot.contains("&"))
+    }
+
+    @Test
     fun `完全无关的内容应报错而不是静默返回空`() {
         val nfo = "<html><body>这不是 NFO</body></html>"
         val result = runCatching { NfoParser.parse(nfo) }
