@@ -333,6 +333,9 @@ private fun ScanResultView(
             if (preview.skippedDirs > 0) append("，跳过 ${preview.skippedDirs} 个目录")
             if (preview.matchedArtifacts > 0) append("，配对 ${preview.matchedArtifacts} 个刮削附件")
             append("，已选 ${preview.selected.size} 个")
+            if (preview.cacheHits > 0 || preview.networkHits > 0) {
+                append("\n目录来源：缓存 ${preview.cacheHits} / 网络 ${preview.networkHits}")
+            }
         },
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

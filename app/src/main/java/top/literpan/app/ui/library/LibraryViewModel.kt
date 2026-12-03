@@ -18,7 +18,6 @@ import top.literpan.app.data.InboundFile
 import top.literpan.app.data.local.AccountEntity
 import top.literpan.app.data.local.LibraryEntity
 import top.literpan.app.data.local.MediaEntryEntity
-import top.literpan.app.data.remote.Pan115FileEntry
 import top.literpan.app.domain.MediaFormats
 import top.literpan.app.domain.MediaScanner
 import top.literpan.app.domain.ScanEntry
@@ -195,10 +194,17 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             _scanResult.value = null
             _scanProgress.value = "准备扫描…"
             runCatching {
-                val api = accountRepo.apiFor(accountId)
+                // 走缓存优先：本地有干净缓存就直接读库，不请求 115。
+                // 递归扫描会产生大量请求，重复扫描同一目录时缓存能显著减少
+                // 节流等待（每请求 800ms）与被风控的概率。
+                // 用原子计数：lambda 内跨挂起点修改普通 var 会被 Kotlin 拒绝
+                val cacheHits = java.util.concurrent.atomic.AtomicInteger(0)
+                val networkHits = java.util.concurrent.atomic.AtomicInteger(0)
                 val scanner = MediaScanner(
                     listDir = { id ->
-                        api.listFilesAll(id).mapNotNull { e -> e.toScanEntry() }
+                        val dir = accountRepo.listDirCached(accountId, id)
+                        if (dir.fromCache) cacheHits.incrementAndGet() else networkHits.incrementAndGet()
+                        dir.entries
                     }
                 )
                 val result = scanner.scan(
@@ -206,7 +212,8 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                     rootName = dirName,
                     includeSubDirs = _includeSubDirs.value,
                     onProgress = { dirs, files ->
-                        _scanProgress.value = "已扫描 $dirs 个目录，找到 $files 个视频…"
+                        _scanProgress.value =
+                            "已扫描 $dirs 个目录（缓存 ${cacheHits.get()} / 网络 ${networkHits.get()}），找到 $files 个视频…"
                     },
                 )
                 _scanResult.value = ScanPreview(
@@ -218,6 +225,8 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                     truncated = result.truncated,
                     selected = result.files.map { it.fileId }.toSet(),
                     matchedArtifacts = result.matchedArtifacts,
+                    cacheHits = cacheHits.get(),
+                    networkHits = networkHits.get(),
                 )
                 _scanProgress.value = null
                 if (result.files.isEmpty()) {
@@ -258,12 +267,16 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         browse(lib.accountId, newStack.last().dirId)
     }
 
+    /**
+     * 浏览目录。走缓存优先：本地有干净缓存就直接读库。
+     * 之前这里每次翻一层目录都全量请求 115，翻几层就要等好几个 800ms 节流。
+     */
     private fun browse(accountId: String, dirId: String) {
         viewModelScope.launch {
             _pickerBusy.value = true
             runCatching {
-                val remote = accountRepo.apiFor(accountId).listFilesAll(dirId)
-                _pickerItems.value = remote.mapNotNull { it.toPickerItem(dirId) }
+                val dir = accountRepo.listDirCached(accountId, dirId)
+                _pickerItems.value = dir.entries.mapNotNull { it.toPickerItem(dirId) }
             }.onFailure {
                 _message.value = "读取网盘目录失败：${it.message}"
             }
@@ -442,33 +455,22 @@ data class ScanPreview(
     val selected: Set<String>,
     /** 配对到视频的附件总数，用于在确认页提示 */
     val matchedArtifacts: Int = 0,
+    /** 本次扫描命中缓存的目录数 */
+    val cacheHits: Int = 0,
+    /** 本次扫描实际发起网络请求的目录数 */
+    val networkHits: Int = 0,
 )
 
-private fun Pan115FileEntry.toPickerItem(parentId: String): PickerItem? {
-    val id = entryId
-    val name = entryName
+private fun ScanEntry.toPickerItem(parentId: String): PickerItem? {
     if (id.isBlank() || name.isBlank()) return null
-    if (isDirectory && MediaFormats.shouldSkipDir(name)) return null
+    if (isDir && MediaFormats.shouldSkipDir(name)) return null
     return PickerItem(
         itemId = id,
         parentId = parentId,
         name = name,
-        isDir = isDirectory,
-        size = entrySize,
-        pickCode = entryPickCode.ifBlank { null },
-        isMedia = !isDirectory && MediaFormats.isMedia(name),
-    )
-}
-
-private fun Pan115FileEntry.toScanEntry(): ScanEntry? {
-    val id = entryId
-    val name = entryName
-    if (id.isBlank() || name.isBlank()) return null
-    return ScanEntry(
-        id = id,
-        name = name,
-        isDir = isDirectory,
-        size = entrySize,
-        pickCode = entryPickCode,
+        isDir = isDir,
+        size = size,
+        pickCode = pickCode.ifBlank { null },
+        isMedia = !isDir && MediaFormats.isMedia(name),
     )
 }

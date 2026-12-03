@@ -19,6 +19,7 @@ import top.literpan.app.data.remote.Pan115Exception
 import top.literpan.app.data.remote.RequestThrottle
 import top.literpan.app.data.remote.RetryableException
 import top.literpan.app.data.settings.SettingsStore
+import top.literpan.app.domain.ScanEntry
 
 /**
  * 账号仓库。负责凭证存储、按账号构建 API 客户端、令牌刷新。
@@ -225,6 +226,67 @@ class DirectoryRepository(
         else -> e.message ?: e.javaClass.simpleName
     }
 
+    /**
+     * 供扫描器 / 目录选择器使用的「缓存优先」读取。
+     *
+     * 规则与文件页一致：本地有该目录的干净缓存就直接用，不发请求；
+     * 没有缓存或 dirty 才请求网络并写回数据库。
+     *
+     * 这样扫描一个大目录不会每次都把 115 全量拉一遍 ——
+     * 之前扫描和选择器都直接 listFilesAll()，完全绕过缓存，
+     * 重复扫描同一目录会反复触发节流（每请求 800ms）与风控。
+     *
+     * @return 目录条目（按 sortIndex 顺序）
+     */
+    suspend fun listDirCached(
+        accountId: String,
+        dirId: String,
+        forceRefresh: Boolean = false,
+    ): CachedDirResult = withContext(Dispatchers.IO) {
+        val meta = db.dirDao().getMeta(accountId, dirId)
+        val cached = db.dirDao().getEntries(accountId, dirId)
+        val needFetch = forceRefresh || meta == null || meta.dirty
+
+        if (!needFetch && cached.isNotEmpty()) {
+            return@withContext CachedDirResult(
+                entries = cached.map { it.toScanEntry() },
+                fromCache = true,
+            )
+        }
+
+        try {
+            val remote = accounts.apiFor(accountId).listFilesAll(dirId)
+            val mapped = remote.mapIndexed { index, e ->
+                DirEntryEntity(
+                    accountId = accountId,
+                    parentId = dirId,
+                    itemId = e.entryId,
+                    name = e.entryName,
+                    isDir = e.isDirectory,
+                    size = e.entrySize,
+                    pickCode = e.entryPickCode.ifBlank { null },
+                    sha1 = e.entrySha1.ifBlank { null },
+                    thumb = e.entryThumb.ifBlank { null },
+                    modifiedAt = e.entryModifiedAt,
+                    sortIndex = index,
+                )
+            }.filter { it.itemId.isNotBlank() && it.name.isNotBlank() }
+
+            val suspiciousEmpty = mapped.isEmpty() && cached.isEmpty()
+            db.dirDao().replaceEntries(accountId, dirId, "", mapped)
+            if (suspiciousEmpty) db.dirDao().markDirty(accountId, dirId)
+
+            CachedDirResult(entries = mapped.map { it.toScanEntry() }, fromCache = false)
+        } catch (e: Exception) {
+            // 请求失败时尽量退回缓存，别让扫描整体崩掉
+            if (cached.isNotEmpty()) {
+                CachedDirResult(entries = cached.map { it.toScanEntry() }, fromCache = true)
+            } else {
+                throw e
+            }
+        }
+    }
+
     /** 写操作后标记 dirty，下次进入自动重新拉取。 */
     suspend fun markDirty(accountId: String, parentId: String) {
         db.dirDao().markDirty(accountId, parentId)
@@ -248,6 +310,21 @@ class DirectoryRepository(
     suspend fun statsAll(): DirStats =
         DirStats(db.dirDao().countAllDirs(), db.dirDao().countAllItems())
 }
+
+/** 扫描器 / 选择器用的目录读取结果 */
+data class CachedDirResult(
+    val entries: List<ScanEntry>,
+    val fromCache: Boolean,
+)
+
+/** 本地目录条目 → 扫描器条目 */
+fun DirEntryEntity.toScanEntry(): ScanEntry = ScanEntry(
+    id = itemId,
+    name = name,
+    isDir = isDir,
+    size = size,
+    pickCode = pickCode.orEmpty(),
+)
 
 data class DirectoryLoadResult(
     val entries: List<DirEntryEntity>,
