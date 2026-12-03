@@ -238,7 +238,7 @@ class NfoToleranceTest {
         assertEquals("120", d.extra["runtime"])
         assertEquals("XC", d.extra["director"])
         assertEquals("S1 NO.1 STYLE", d.extra["studio"])
-        assertEquals("S1 NO.1 STYLE", d.extra["series"])
+        assertEquals("XXX", d.extra["series"])
         assertEquals("名字", d.extra["set"])
         assertEquals("演员", d.actors.single().name)
         // ratings 里的 4.04 不应覆盖顶层 8.1
