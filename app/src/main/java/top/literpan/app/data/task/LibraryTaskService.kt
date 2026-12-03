@@ -37,10 +37,10 @@ class LibraryTaskService(
     ): String = tasks.start(
         kind = TaskKind.SCAN,
         title = "扫描「$dirName」",
-    ) { reporter ->
+    ) {
         val scanner = MediaScanner(
             listDir = { id ->
-                reporter.checkCancelled()
+                checkCancelled()
                 dirRepo.listDirCached(library.accountId, id).entries
             }
         )
@@ -49,10 +49,10 @@ class LibraryTaskService(
             rootName = dirName,
             includeSubDirs = includeSubDirs,
             onProgress = { dirs, files ->
-                reporter.progress(dirs, "已扫描 $dirs 个目录，找到 $files 个视频")
+                progress(dirs, "已扫描 $dirs 个目录，找到 $files 个视频")
             },
         )
-        reporter.checkCancelled()
+        checkCancelled()
         val payload = ScanTaskResult(
             dirId = dirId,
             dirName = dirName,
@@ -78,18 +78,18 @@ class LibraryTaskService(
     ): String = tasks.start(
         kind = TaskKind.IMPORT,
         title = "入库 ${files.size} 个视频",
-    ) { reporter ->
-        reporter.setTotal(files.size)
+    ) {
+        setTotal(files.size)
         val result = libraryRepo.addFiles(
             libraryId = library.id,
             accountId = library.accountId,
             files = files,
             withArtifacts = withArtifacts,
             onProgress = { done, total, current ->
-                reporter.progress(done, current.ifBlank { "共 $total 个" })
+                progress(done, current.ifBlank { "共 $total 个" })
             },
         )
-        reporter.checkCancelled()
+        checkCancelled()
         val summary = buildString {
             append("已入库 ${result.added} 个")
             if (result.updated > 0) append("，更新刮削 ${result.updated} 个")
@@ -111,12 +111,12 @@ class LibraryTaskService(
     ): String = tasks.start(
         kind = TaskKind.REFRESH_DIR,
         title = "刷新「$dirName」",
-    ) { reporter ->
-        reporter.detail("正在拉取目录…")
+    ) {
+        detail("正在拉取目录…")
         val refreshed = dirRepo.refreshDir(library.accountId, dirId)
-        reporter.checkCancelled()
+        checkCancelled()
 
-        reporter.detail("正在同步刮削信息…")
+        detail("正在同步刮削信息…")
         val sync = libraryRepo.syncArtifactsForDir(
             libraryId = library.id,
             accountId = library.accountId,
@@ -124,7 +124,7 @@ class LibraryTaskService(
             dirEntries = refreshed.entries,
             force = forceScrape,
         )
-        reporter.checkCancelled()
+        checkCancelled()
 
         buildString {
             append("目录 ${refreshed.entries.size} 项")
@@ -145,7 +145,7 @@ class LibraryTaskService(
     ): String = tasks.start(
         kind = TaskKind.REFRESH_RECURSIVE,
         title = "递归刷新「$rootName」",
-    ) { reporter ->
+    ) {
         val pending = ArrayDeque<String>()
         pending.add(rootId)
         val visited = mutableSetOf<String>()
@@ -156,11 +156,11 @@ class LibraryTaskService(
         val guardLimit = 300
 
         while (pending.isNotEmpty() && dirs < guardLimit) {
-            reporter.checkCancelled()
+            checkCancelled()
             val id = pending.removeFirst()
             if (!visited.add(id)) continue
 
-            reporter.progress(dirs, "已处理 $dirs 个目录，更新刮削 $syncedEntries 个")
+            progress(dirs, "已处理 $dirs 个目录，更新刮削 $syncedEntries 个")
             val refreshed = runCatching { dirRepo.refreshDir(library.accountId, id) }
                 .getOrElse {
                     failed++
