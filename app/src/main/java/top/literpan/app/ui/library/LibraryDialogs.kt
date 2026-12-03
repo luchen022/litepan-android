@@ -123,7 +123,6 @@ fun AddVideoSheet(vm: LibraryViewModel, onDismiss: () -> Unit) {
     val progress by vm.scanProgress.collectAsStateWithLifecycle()
     val includeSub by vm.includeSubDirs.collectAsStateWithLifecycle()
     val fetchArt by vm.fetchArtifacts.collectAsStateWithLifecycle()
-    val importProgress by vm.importProgress.collectAsStateWithLifecycle()
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -319,6 +318,7 @@ private fun ScanResultView(
     busy: Boolean,
 ) {
     var filter by remember { mutableStateOf("") }
+    val importProgress by vm.importProgress.collectAsStateWithLifecycle()
 
     Text(
         "扫描「${preview.dirName}」",

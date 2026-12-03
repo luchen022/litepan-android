@@ -138,7 +138,7 @@ class FileViewModel(private val container: AppContainer) : ViewModel() {
     suspend fun addToLibrary(libraryId: String, entry: DirEntryEntity): String {
         val acc = _account.value ?: return "未登录"
         val lib = container.libraryRepository.library(libraryId) ?: return "库不存在"
-        val added = container.libraryRepository.addFiles(
+        val result = container.libraryRepository.addFiles(
             libraryId = libraryId,
             accountId = acc.id,
             files = listOf(
@@ -152,7 +152,7 @@ class FileViewModel(private val container: AppContainer) : ViewModel() {
                 )
             )
         )
-        return if (added > 0) "已加入「${lib.name}」" else "该文件已在库中"
+        return if (result.added > 0) "已加入「${lib.name}」" else "该文件已在库中"
     }
 
     fun clearMessage() {
