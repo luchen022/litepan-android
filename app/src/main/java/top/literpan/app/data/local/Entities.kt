@@ -101,6 +101,14 @@ data class MediaEntryEntity(
     val fanartLocalPath: String? = null,
     /** 缩略图（thumb.jpg），列表小图用 */
     val thumbLocalPath: String? = null,
+    /**
+     * 已同步的刮削附件在网盘上的 fileId。
+     * 刷新时与网盘当前 fileId 比对，不同才重新下载 —— 避免每次都全量重下。
+     */
+    val nfoRemoteId: String? = null,
+    val posterRemoteId: String? = null,
+    val fanartRemoteId: String? = null,
+    val thumbRemoteId: String? = null,
     val title: String = "",
     val year: Int? = null,
     val plot: String = "",

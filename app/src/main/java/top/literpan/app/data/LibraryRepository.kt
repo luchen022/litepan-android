@@ -127,14 +127,29 @@ class LibraryRepository(
     ): AddResult = withContext(Dispatchers.IO) {
         var added = 0
         var skipped = 0
+        var updated = 0
         var artifactFiles = 0
         val errors = mutableListOf<String>()
 
         files.forEachIndexed { index, f ->
             onProgress(index, files.size, f.name)
 
-            if (db.libraryDao().findEntry(libraryId, f.fileId) != null) {
+            // 已存在的条目：不再简单跳过。
+            // 之前这里直接 skipped++ 就跳过了，导致已入库的视频永远不会补刮削，
+            // 网盘上的 nfo / 海报更新了也同步不过来。
+            val existing = db.libraryDao().findEntry(libraryId, f.fileId)
+            if (existing != null) {
                 skipped++
+                if (!withArtifacts || f.artifacts.isEmpty) return@forEachIndexed
+
+                // 只有附件确实有变化才重新下载，避免每次刷新都全量重下
+                if (!needsArtifactRefresh(existing, f.artifacts)) return@forEachIndexed
+                val result = runCatching {
+                    fetchArtifacts(existing.id, f.artifacts, force = false)
+                }.getOrElse { FetchResult(0, listOf(it.message.orEmpty())) }
+                artifactFiles += result.successCount
+                updated++
+                result.errors.take(2).forEach { errors += "${f.name}: $it" }
                 return@forEachIndexed
             }
 
@@ -170,6 +185,7 @@ class LibraryRepository(
         AddResult(
             added = added,
             skipped = skipped,
+            updated = updated,
             artifactCount = artifactFiles,
             errors = errors,
         )
@@ -241,6 +257,75 @@ class LibraryRepository(
     }
 
     /**
+     * 为一个目录下**已入库**的视频同步刮削附件。
+     *
+     * 用于库管理页刷新：先刷新目录缓存，再根据目录里当前的附件情况
+     * 更新已有条目的 nfo / 海报。之前刷新只更新目录列表，已入库的视频
+     * 刮削信息永远不会更新，这正是用户反馈的问题。
+     *
+     * @param dirEntries 该目录刷新后的条目（用于配对附件）
+     * @return 实际更新的条目数
+     */
+    suspend fun syncArtifactsForDir(
+        libraryId: String,
+        accountId: String,
+        dirId: String,
+        dirEntries: List<top.literpan.app.domain.ScanEntry>,
+        force: Boolean = false,
+    ): SyncResult = withContext(Dispatchers.IO) {
+        val videos = dirEntries.filter { !it.isDir && MediaFormats.isMedia(it.name) }
+        if (videos.isEmpty()) return@withContext SyncResult(0, 0)
+
+        // 用与扫描完全一致的配对逻辑，保证规则统一
+        val index = top.literpan.app.domain.ArtifactIndex.from(dirEntries)
+        var checked = 0
+        var updated = 0
+        val errors = mutableListOf<String>()
+
+        videos.forEach { v ->
+            val entry = db.libraryDao().findEntry(libraryId, v.id) ?: return@forEach
+            checked++
+            val matched = index.match(v.name)
+            val artifacts = ArtifactSet(
+                nfo = matched.nfo,
+                poster = matched.poster,
+                fanart = matched.fanart,
+                thumb = matched.thumb,
+            )
+            if (artifacts.isEmpty) return@forEach
+            if (!force && !needsArtifactRefresh(entry, artifacts)) return@forEach
+
+            val result = runCatching { fetchArtifacts(entry.id, artifacts, force) }
+                .getOrElse { FetchResult(0, listOf(it.message.orEmpty())) }
+            if (result.successCount > 0) updated++
+            result.errors.take(1).forEach { errors += "${v.name}: $it" }
+        }
+
+        SyncResult(checked, updated, errors)
+    }
+
+    /**
+     * 判断附件是否需要重新下载。
+     *
+     * 规则：网盘上该附件的 fileId 与本地记录的不同 → 需要更新。
+     * 本地还没下载过（记录为空）→ 需要下载。
+     * 网盘上已没有该附件（artifacts 里为 null）→ 不动（不主动删本地已有的）。
+     */
+    private fun needsArtifactRefresh(entry: MediaEntryEntity, artifacts: ArtifactSet): Boolean {
+        fun changed(incoming: ScannedArtifact?, recorded: String?, localPath: String?): Boolean {
+            if (incoming == null) return false
+            // 本地没有文件 → 一定需要下载（覆盖旧版本升级上来的条目）
+            if (localPath.isNullOrBlank() || !File(localPath).exists()) return true
+            // fileId 不同 → 网盘上换过图，需要更新
+            return incoming.fileId != recorded
+        }
+        return changed(artifacts.nfo, entry.nfoRemoteId, entry.nfoLocalPath) ||
+            changed(artifacts.poster, entry.posterRemoteId, entry.posterLocalPath) ||
+            changed(artifacts.fanart, entry.fanartRemoteId, entry.fanartLocalPath) ||
+            changed(artifacts.thumb, entry.thumbRemoteId, entry.thumbLocalPath)
+    }
+
+    /**
      * 从网盘原文件夹抓取刮削附件并存到本地。
      *
      * 支持的结构（用户已整理好的形态）：
@@ -253,7 +338,11 @@ class LibraryRepository(
      *
      * 每一项失败不影响其他项；返回实际成功的文件名列表。
      */
-    suspend fun fetchArtifacts(entryId: String, artifacts: ArtifactSet): FetchResult =
+    suspend fun fetchArtifacts(
+        entryId: String,
+        artifacts: ArtifactSet,
+        force: Boolean = false,
+    ): FetchResult =
         withContext(Dispatchers.IO) {
             val entry = db.libraryDao().getEntry(entryId)
                 ?: return@withContext FetchResult(0, listOf("条目不存在"))
@@ -268,23 +357,35 @@ class LibraryRepository(
             var fanartPath = entry.fanartLocalPath
             var thumbPath = entry.thumbLocalPath
             var nfoPath = entry.nfoLocalPath
+            var nfoRemoteId = entry.nfoRemoteId
+            var posterRemoteId = entry.posterRemoteId
+            var fanartRemoteId = entry.fanartRemoteId
+            var thumbRemoteId = entry.thumbRemoteId
 
             // ---- NFO：下载后按同样链路解析
             artifacts.nfo?.let { art ->
-                runCatching {
+                if (!force && art.fileId == entry.nfoRemoteId && !entry.nfoLocalPath.isNullOrBlank()) {
+                    // 未变化且本地已有，跳过下载
+                } else runCatching {
                     val bytes = download(api, ua, art, entry.remoteFileName)
                     val target = File(dir, "meta.nfo")
                     target.writeBytes(bytes)
                     val parsed = NfoParser.parse(target.readText(Charsets.UTF_8))
                     applyNfo(entry, parsed)
                     nfoPath = target.absolutePath
+                    nfoRemoteId = art.fileId
                     fetched += art.name
                 }.onFailure { errors += "nfo: ${it.message}" }
             }
 
             // ---- 图片：直接落盘
-            suspend fun saveImage(art: ScannedArtifact?, fileName: String): String? {
+            suspend fun saveImage(art: ScannedArtifact?, fileName: String, recorded: String?): String? {
                 if (art == null) return null
+                // 未变化且本地已有文件时跳过下载
+                if (!force && art.fileId == recorded) {
+                    val existing = File(dir, fileName)
+                    if (existing.exists()) return existing.absolutePath
+                }
                 return runCatching {
                     val bytes = download(api, ua, art, fileName)
                     val target = File(dir, fileName)
@@ -297,9 +398,9 @@ class LibraryRepository(
                 }
             }
 
-            saveImage(artifacts.poster, "poster.jpg")?.let { posterPath = it }
-            saveImage(artifacts.fanart, "fanart.jpg")?.let { fanartPath = it }
-            saveImage(artifacts.thumb, "thumb.jpg")?.let { thumbPath = it }
+            saveImage(artifacts.poster, "poster.jpg", entry.posterRemoteId)?.let { posterPath = it }
+            saveImage(artifacts.fanart, "fanart.jpg", entry.fanartRemoteId)?.let { fanartPath = it }
+            saveImage(artifacts.thumb, "thumb.jpg", entry.thumbRemoteId)?.let { thumbPath = it }
 
             // 兜底：没有 poster 但有 fanart 时，海报墙用 fanart 也能看
             if (posterPath.isNullOrBlank() && !fanartPath.isNullOrBlank()) {
@@ -312,6 +413,10 @@ class LibraryRepository(
                     posterLocalPath = posterPath,
                     fanartLocalPath = fanartPath,
                     thumbLocalPath = thumbPath,
+                    nfoRemoteId = nfoRemoteId,
+                    posterRemoteId = posterRemoteId,
+                    fanartRemoteId = fanartRemoteId,
+                    thumbRemoteId = thumbRemoteId,
                 )
             )
             FetchResult(fetched.size, errors)
@@ -418,9 +523,20 @@ data class FetchResult(
     val errors: List<String>,
 )
 
+/** 目录级刮削同步结果 */
+data class SyncResult(
+    /** 该目录下已入库的视频数 */
+    val checkedEntries: Int,
+    /** 实际更新了附件的条目数 */
+    val updatedEntries: Int,
+    val errors: List<String> = emptyList(),
+)
+
 data class AddResult(
     val added: Int,
     val skipped: Int,
+    /** 已存在但刮削附件有更新、被重新同步的条目数 */
+    val updated: Int = 0,
     val artifactCount: Int,
     val errors: List<String>,
 )

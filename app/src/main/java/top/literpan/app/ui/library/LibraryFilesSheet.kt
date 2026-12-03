@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -53,6 +54,7 @@ fun LibraryFilesSheet(vm: LibraryViewModel, onDismiss: () -> Unit) {
     val refreshing by vm.refreshingDirs.collectAsStateWithLifecycle()
     val notice by vm.managerNotice.collectAsStateWithLifecycle()
     val stats by vm.managerStats.collectAsStateWithLifecycle()
+    val forceScrape by vm.forceScrape.collectAsStateWithLifecycle()
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -84,11 +86,22 @@ fun LibraryFilesSheet(vm: LibraryViewModel, onDismiss: () -> Unit) {
             }
 
             Text(
-                "文件夹右侧的刷新只刷新该目录，不走缓存；顶部按钮可递归刷新整棵子树",
+                "刷新会同时做两件事：① 绕过缓存重新拉取该目录 ② 同步目录里已入库视频的刮削附件（nfo / 海报 / 背景图）",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
             )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(bottom = 4.dp),
+            ) {
+                Checkbox(
+                    checked = forceScrape,
+                    onCheckedChange = { vm.setForceScrape(it) },
+                )
+                Text("强制重新下载刮削（忽略是否变化）", fontSize = 12.sp)
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(

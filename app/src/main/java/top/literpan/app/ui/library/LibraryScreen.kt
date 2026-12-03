@@ -1,8 +1,6 @@
 package top.literpan.app.ui.library
 
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Checkbox
@@ -24,6 +22,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -61,7 +60,7 @@ import top.literpan.app.AppContainer
 import top.literpan.app.data.local.MediaEntryEntity
 import top.literpan.app.ui.common.EmptyState
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     container: AppContainer,
@@ -104,6 +103,12 @@ fun LibraryScreen(
                     IconButton(onClick = { showSearch = !showSearch }) {
                         Icon(Icons.Default.Search, contentDescription = "搜索")
                     }
+                    // 库设置：改名 / 管理库文件 / 删除
+                    if (currentLibrary != null) {
+                        IconButton(onClick = { showLibraryMenu = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "库设置")
+                        }
+                    }
                     IconButton(onClick = { showCreate = true }) {
                         Icon(Icons.Default.Add, contentDescription = "新建库")
                     }
@@ -145,16 +150,11 @@ fun LibraryScreen(
                     edgePadding = 12.dp,
                 ) {
                     libraries.forEach { lib ->
-                        // 长按当前 Tab 打开库操作菜单（改名 / 管理文件）
+                        // 注意：Tab 内部自带 clickable，外部再套 combinedClickable 会被覆盖，
+                        // 长按不会触发。库操作改为顶栏的「库设置」按钮。
                         Tab(
                             selected = lib.id == selectedId,
                             onClick = { vm.selectLibrary(lib.id) },
-                            modifier = Modifier.combinedClickable(
-                                onClick = { vm.selectLibrary(lib.id) },
-                                onLongClick = {
-                                    if (lib.id == selectedId) showLibraryMenu = true
-                                },
-                            ),
                             text = { Text(lib.name) },
                         )
                     }

@@ -203,7 +203,8 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     /** 入库结果转成一句人话 */
     private fun describeAdd(r: AddResult): String = buildString {
         append("已入库 ${r.added} 个文件")
-        if (r.artifactCount > 0) append("，抓取 ${r.artifactCount} 个刮削附件")
+        if (r.updated > 0) append("，更新 ${r.updated} 个已有条目的刮削")
+        if (r.artifactCount > 0) append("，共抓取 ${r.artifactCount} 个附件")
         if (r.skipped > 0) append("，跳过 ${r.skipped} 个已存在")
         if (r.errors.isNotEmpty()) append("；${r.errors.first()}")
     }
@@ -455,6 +456,10 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     private val _refreshingDirs = MutableStateFlow<Set<String>>(emptySet())
     val refreshingDirs: StateFlow<Set<String>> = _refreshingDirs.asStateFlow()
 
+    /** 强制重新下载刮削附件（忽略 fileId 是否变化） */
+    private val _forceScrape = MutableStateFlow(false)
+    val forceScrape: StateFlow<Boolean> = _forceScrape.asStateFlow()
+
     private val _managerStats = MutableStateFlow<ManagerStats?>(null)
     val managerStats: StateFlow<ManagerStats?> = _managerStats.asStateFlow()
 
@@ -519,21 +524,39 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
      * 强制刷新指定目录（绕过缓存并更新缓存）。
      * 这是管理页的核心能力：只刷一个文件夹，不影响其他目录。
      */
+    fun setForceScrape(force: Boolean) {
+        _forceScrape.value = force
+    }
+
     fun refreshDir(dirId: String, dirName: String) {
         val lib = libraries.value.firstOrNull { it.id == _selectedLibraryId.value } ?: return
         viewModelScope.launch {
             _refreshingDirs.value = _refreshingDirs.value + dirId
             _managerNotice.value = null
             runCatching {
+                // 1) 强制刷新目录缓存（绕过缓存，直接请求 115）
                 val result = dirRepo.refreshDir(lib.accountId, dirId)
-                // 当前显示的就是这个目录时立即更新列表
                 if (_managerStack.value.lastOrNull()?.dirId == dirId) {
                     _managerItems.value = result.entries.map { ManagerItem.from(it) }
                 }
-                _managerNotice.value = if (result.changed) {
-                    "「$dirName」已刷新，有变化（${result.entries.size} 项）"
-                } else {
-                    "「$dirName」已刷新，无变化（${result.entries.size} 项）"
+
+                // 2) 同步该目录下**已入库**视频的刮削附件。
+                // 之前只刷目录缓存，已有条目的 nfo/海报永远不会更新。
+                _managerNotice.value = "正在同步「$dirName」的刮削信息…"
+                val sync = repo.syncArtifactsForDir(
+                    libraryId = lib.id,
+                    accountId = lib.accountId,
+                    dirId = dirId,
+                    dirEntries = result.entries,
+                    force = _forceScrape.value,
+                )
+
+                _managerNotice.value = buildString {
+                    append("「$dirName」刷新完成")
+                    append("，目录 ${result.entries.size} 项")
+                    if (result.changed) append("（有变化）")
+                    append("；已入库 ${sync.checkedEntries} 个视频，更新刮削 ${sync.updatedEntries} 个")
+                    sync.errors.firstOrNull()?.let { append("；$it") }
                 }
                 refreshManagerStats(lib.id)
             }.onFailure {
@@ -564,19 +587,33 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                 val visited = mutableSetOf<String>()
                 var guard = 0
 
+                var synced = 0
                 while (pending.isNotEmpty() && guard < 300) {
                     val id = pending.removeFirst()
                     if (!visited.add(id)) continue
                     guard++
-                    _managerNotice.value = "正在刷新 ${done.get()} 个目录…"
+                    _managerNotice.value =
+                        "正在刷新 ${done.get()} 个目录，已更新刮削 $synced 个条目…"
                     val result = runCatching { dirRepo.refreshDir(lib.accountId, id) }
                     result.onSuccess { r ->
                         done.incrementAndGet()
                         r.entries.filter { it.isDir }.forEach { pending.add(it.id) }
+                        // 递归刷新同样要同步每个目录里已入库视频的刮削
+                        runCatching {
+                            val sync = repo.syncArtifactsForDir(
+                                libraryId = lib.id,
+                                accountId = lib.accountId,
+                                dirId = id,
+                                dirEntries = r.entries,
+                                force = _forceScrape.value,
+                            )
+                            synced += sync.updatedEntries
+                        }
                     }.onFailure { failed++ }
                 }
                 _managerNotice.value = buildString {
                     append("递归刷新完成，共 ${done.get()} 个目录")
+                    append("，更新刮削 $synced 个条目")
                     if (failed > 0) append("，失败 $failed 个")
                 }
                 val dir = dirRepo.listDirCached(lib.accountId, crumb.dirId)

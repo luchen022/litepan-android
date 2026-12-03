@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LibraryEntity::class,
         MediaEntryEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -35,6 +35,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v2 -> v3：记录刮削附件的网盘 fileId，用于增量更新判断 */
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN nfoRemoteId TEXT")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN posterRemoteId TEXT")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN fanartRemoteId TEXT")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN thumbRemoteId TEXT")
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -46,7 +56,7 @@ abstract class AppDatabase : RoomDatabase() {
                     "literpan.db"
                 )
                     // 1 -> 2：新增 fanart / thumb 本地路径，普通 ALTER 即可，不丢数据
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     // 仅当降级（装了旧版本）时才破坏性回退
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
