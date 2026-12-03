@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -20,28 +23,53 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      # ubuntu-latest 运行器自带 Android SDK，无需额外 action 安装
       - name: Show preinstalled SDK
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
-          ls "$ANDROID_HOME" || true
           ls "$ANDROID_HOME/platforms" || true
 
       - name: Write local.properties
         run: |
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "sdk.dir=$SDK" > local.properties
-          cat local.properties
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
       - name: Build debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+        id: build
+        continue-on-error: true
+        run: |
+          set +e
+          ./gradlew :app:assembleDebug --stacktrace --no-daemon 2>&1 | tee build.log
+          echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      # 失败时把编译错误推回仓库的 ci-errors 分支，便于本地排查
+      - name: Publish compile errors
+        if: steps.build.outputs.exit_code != '0'
+        run: |
+          {
+            echo "# Compile errors"
+            echo ""
+            echo '```'
+            grep -E "^e: |^w: .*(deprecated|unused)|FAILURE:|What went wrong|error:" build.log | head -n 400 || tail -n 120 build.log
+            echo '```'
+          } > ci-errors.md
+
+          git config user.name "ci-bot"
+          git config user.email "ci-bot@users.noreply.github.com"
+          git checkout -B ci-errors
+          git add -f ci-errors.md
+          git commit -m "ci: 编译错误报告 [skip ci]" || true
+          git push -f origin ci-errors
+
+      - name: Fail job if build failed
+        if: steps.build.outputs.exit_code != '0'
+        run: exit 1
 
       - name: Upload APK
-        if: success()
+        if: steps.build.outputs.exit_code == '0'
         uses: actions/upload-artifact@v4
         with:
           name: literpan-debug-apk
