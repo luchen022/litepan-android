@@ -48,7 +48,7 @@ class AppContainer(app: Application) {
 
     fun repairEmptyDirsOnStart() {
         appScope.launch {
-            runCatching { accountRepository.repairEmptyDirs() }
+            runCatching { directoryRepository.repairEmptyDirs() }
         }
     }
 }
