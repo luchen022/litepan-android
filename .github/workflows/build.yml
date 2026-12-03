@@ -53,7 +53,10 @@ jobs:
             echo "# Compile errors"
             echo ""
             echo '```'
-            grep -E "^e: |^w: .*(deprecated|unused)|FAILURE:|What went wrong|error:" build.log | head -n 400 || tail -n 120 build.log
+            grep -nE "^e: |^> Task .*FAILED|Execution failed|Caused by|\* What went wrong|error:" build.log | head -n 300
+            echo ""
+            echo "--- tail ---"
+            tail -n 80 build.log
             echo '```'
           } > ci-errors.md
 
