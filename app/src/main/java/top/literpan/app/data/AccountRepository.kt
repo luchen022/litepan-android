@@ -30,9 +30,9 @@ class AccountRepository(
     private val credentialStore: CredentialStore,
     private val oauthClient: OAuthClient,
     private val settings: SettingsStore,
+    private val throttle: RequestThrottle = RequestThrottle(),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val throttle = RequestThrottle()
 
     /** UA 缓存，供同步的 tokenProvider 回调使用 */
     @Volatile

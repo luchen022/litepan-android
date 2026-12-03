@@ -196,6 +196,14 @@ class LibraryRepository(
     /** 库内条目总数 */
     suspend fun entriesCount(libraryId: String): Int = db.libraryDao().countEntries(libraryId)
 
+    /**
+     * 一次性数据修复：已有本地刮削附件但状态仍是 none 的条目。
+     * 启动时跑一次即可，幂等。
+     */
+    suspend fun repairMetaState(): Int = withContext(Dispatchers.IO) {
+        runCatching { db.libraryDao().repairMetaStateFromArtifacts() }.getOrDefault(0)
+    }
+
     /** 上传 NFO：原样保存并解析。 */
     suspend fun attachNfo(entryId: String, nfoText: String): NfoData =
         withContext(Dispatchers.IO) {
@@ -371,12 +379,18 @@ class LibraryRepository(
                     val target = File(dir, "meta.nfo")
                     target.writeBytes(bytes)
                     val parsed = NfoParser.parse(target.readText(Charsets.UTF_8))
-                    applyNfo(entry, parsed)
+                    // 注意：applyNfo 会写库，之后必须重新读回最新状态，
+                    // 否则末尾那次 upsert 会把解析结果覆盖回旧值
+                    applyNfo(entry, parsed, nfoRemoteId = art.fileId)
                     nfoPath = target.absolutePath
                     nfoRemoteId = art.fileId
                     fetched += art.name
                 }.onFailure { errors += "nfo: ${it.message}" }
             }
+
+            // 关键：NFO 解析后重新读取，带上最新的 title/plot/metaState，
+            // 避免下面用旧 entry 覆盖掉刚解析出的元数据
+            val latest = db.libraryDao().getEntry(entryId) ?: entry
 
             // ---- 图片：直接落盘
             suspend fun saveImage(art: ScannedArtifact?, fileName: String, recorded: String?): String? {
@@ -407,8 +421,15 @@ class LibraryRepository(
                 posterPath = fanartPath
             }
 
+            // 有任意刮削附件落到本地，就算「已配置」，不再只看是否有 nfo。
+            // 之前只认 nfo，导致只有海报的条目永远显示「待配置」。
+            val hasAnyLocalArtifact = !posterPath.isNullOrBlank() ||
+                !fanartPath.isNullOrBlank() ||
+                !thumbPath.isNullOrBlank() ||
+                !nfoPath.isNullOrBlank()
+
             db.libraryDao().upsertEntry(
-                entry.copy(
+                latest.copy(
                     nfoLocalPath = nfoPath,
                     posterLocalPath = posterPath,
                     fanartLocalPath = fanartPath,
@@ -417,6 +438,7 @@ class LibraryRepository(
                     posterRemoteId = posterRemoteId,
                     fanartRemoteId = fanartRemoteId,
                     thumbRemoteId = thumbRemoteId,
+                    metaState = if (hasAnyLocalArtifact) META_NFO else latest.metaState,
                 )
             )
             FetchResult(fetched.size, errors)
@@ -470,10 +492,12 @@ class LibraryRepository(
         parsed: NfoData,
         season: Int? = entry.season,
         episode: Int? = entry.episode,
+        nfoRemoteId: String? = entry.nfoRemoteId,
     ) {
         db.libraryDao().upsertEntry(
             entry.copy(
                 metaState = META_NFO,
+                nfoRemoteId = nfoRemoteId,
                 nfoLocalPath = File(entryDir(entry.libraryId, entry.id), "meta.nfo").absolutePath,
                 mediaType = parsed.mediaType.ifBlank {
                     when (entry.mediaType) {

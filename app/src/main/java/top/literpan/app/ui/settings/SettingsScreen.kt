@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -58,6 +59,8 @@ fun SettingsScreen(
     val theme by vm.themeMode.collectAsStateWithLifecycle()
     val player by vm.playerMode.collectAsStateWithLifecycle()
     val ua by vm.userAgent.collectAsStateWithLifecycle()
+    val intervalMs by vm.requestIntervalMs.collectAsStateWithLifecycle()
+    var showInterval by remember { mutableStateOf(false) }
     val stats by vm.perAccountStats.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
 
@@ -126,6 +129,19 @@ fun SettingsScreen(
                 HorizontalDivider()
 
                 // 目录数据
+                SectionHeader("网络")
+                ItemRow(
+                    title = "请求间隔",
+                    subtitle = if (intervalMs <= 0L) {
+                        "不限速（容易被 115 限流）"
+                    } else {
+                        "每次请求间隔 ${intervalMs}ms"
+                    },
+                    onClick = { showInterval = true },
+                )
+
+                HorizontalDivider()
+
                 SectionHeader("目录数据")
                 val totalDirs = stats.values.sumOf { it.dirCount }
                 val totalItems = stats.values.sumOf { it.itemCount }
@@ -175,6 +191,17 @@ fun SettingsScreen(
             }
         }
         SnackbarHost(hostState = snackbar, modifier = Modifier.align(Alignment.BottomCenter))
+    }
+
+    if (showInterval) {
+        RequestIntervalDialog(
+            current = intervalMs,
+            onDismiss = { showInterval = false },
+            onConfirm = { ms ->
+                vm.setRequestInterval(ms)
+                showInterval = false
+            },
+        )
     }
 
     if (showOAuth) {
@@ -285,6 +312,54 @@ fun SettingsScreen(
 }
 
 @Composable
+/** 请求间隔选择。间隔越小越快，但更容易被 115 风控限流。 */
+@Composable
+private fun RequestIntervalDialog(
+    current: Long,
+    onDismiss: () -> Unit,
+    onConfirm: (Long) -> Unit,
+) {
+    val options = listOf(
+        400L to "400ms · 较快（可能触发限流）",
+        800L to "800ms · 默认，稳定",
+        1500L to "1500ms · 保守",
+        2500L to "2500ms · 很慢但最安全",
+        0L to "不限速（不推荐）",
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("请求间隔") },
+        text = {
+            Column {
+                Text(
+                    "扫描大目录会发很多请求。间隔太小容易被 115 限流，反而更慢。",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.size(8.dp))
+                options.forEach { (ms, label) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onConfirm(ms) }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = current == ms,
+                            onClick = { onConfirm(ms) },
+                        )
+                        Text(label, fontSize = 14.sp, modifier = Modifier.padding(start = 8.dp))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
+}
+
 private fun SectionHeader(text: String) {
     Text(
         text,

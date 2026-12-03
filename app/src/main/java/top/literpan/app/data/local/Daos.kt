@@ -211,4 +211,24 @@ interface LibraryDao {
 
     @Query("UPDATE media_entries SET stale = :stale WHERE id = :id")
     suspend fun markStale(id: String, stale: Boolean)
+
+    /**
+     * 一次性修复：把已经有本地海报/背景图/缩略图、但 metaState 仍是 none 的条目纠正为 nfo。
+     *
+     * 旧逻辑只在解析 NFO 时置位，只有图片没有 nfo 的条目永远停在「待配置」。
+     */
+    @Query(
+        """
+        UPDATE media_entries
+        SET metaState = 'nfo'
+        WHERE metaState = 'none'
+          AND (posterLocalPath IS NOT NULL
+               OR fanartLocalPath IS NOT NULL
+               OR thumbLocalPath IS NOT NULL)
+        """
+    )
+    suspend fun repairMetaStateFromArtifacts(): Int
+
+    @Query("SELECT COUNT(*) FROM media_entries WHERE libraryId = :libraryId AND metaState = 'none'")
+    fun observeUnconfiguredCount(libraryId: String): Flow<Int>
 }

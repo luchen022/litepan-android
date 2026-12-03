@@ -3,6 +3,7 @@ package top.literpan.app.data.task
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,7 +21,7 @@ enum class TaskKind(val label: String) {
     REFRESH_RECURSIVE("递归刷新"),
 }
 
-enum class TaskStatus { QUEUED, RUNNING, SUCCESS, FAILED, CANCELLED }
+enum class TaskStatus { QUEUED, RUNNING, PAUSED, SUCCESS, FAILED, CANCELLED }
 
 /**
  * 一个后台任务的状态快照。
@@ -40,11 +41,18 @@ data class TaskState(
     val error: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val finishedAt: Long? = null,
+    /** 失败是否可重试（重试需保留原始任务参数） */
+    val retryable: Boolean = false,
 ) {
     val isFinished: Boolean
         get() = status == TaskStatus.SUCCESS ||
             status == TaskStatus.FAILED ||
             status == TaskStatus.CANCELLED
+
+    val isActive: Boolean
+        get() = status == TaskStatus.QUEUED ||
+            status == TaskStatus.RUNNING ||
+            status == TaskStatus.PAUSED
 
     val progressFraction: Float?
         get() = if (total > 0) (current.toFloat() / total).coerceIn(0f, 1f) else null
@@ -62,7 +70,13 @@ class TaskReporter internal constructor(
 
     fun detail(text: String) = manager.updateProgress(taskId, detail = text)
 
-    /** 在循环里调用，用户点取消时抛出 CancellationException 终止任务 */
+    /** 在循环里调用：用户取消则抛出异常；任务暂停则在此挂起等待恢复 */
+    suspend fun checkpoint() {
+        manager.checkCancelled(taskId)
+        manager.awaitResume(taskId)
+    }
+
+    /** 仅检查取消（不阻塞），用于不便挂起的位置 */
     fun checkCancelled() = manager.checkCancelled(taskId)
 }
 
@@ -88,6 +102,10 @@ class TaskManager(
     private val queue = Channel<String>(Channel.UNLIMITED)
     private val pendingBlocks = mutableMapOf<String, suspend TaskReporter.() -> String>()
     private val cancelFlags = mutableSetOf<String>()
+    /** 暂停中的任务 id 及其恢复信号 */
+    private val pauseSignals = mutableMapOf<String, CompletableDeferred<Unit>>()
+    /** 保存任务原始 block，供「失败重试」重新执行 */
+    private val retryBlocks = mutableMapOf<String, suspend TaskReporter.() -> String>()
     private val jobs = mutableMapOf<String, Job>()
     private val lock = Any()
 
@@ -116,8 +134,9 @@ class TaskManager(
             status = TaskStatus.QUEUED,
         )
         synchronized(lock) {
-            _tasks.value = _tasks.value + task
+            _tasks.value = _tasks.value + task.copy(retryable = true)
             pendingBlocks[id] = block
+            retryBlocks[id] = block
         }
         queue.trySend(id)
         return id
@@ -176,8 +195,71 @@ class TaskManager(
         }
     }
 
+    /** 暂停正在运行的任务。任务会在下一个 checkpoint 处挂起。 */
+    fun pause(taskId: String) {
+        synchronized(lock) {
+            val t = _tasks.value.firstOrNull { it.id == taskId } ?: return
+            // 只对正在运行的任务生效；排队中的任务等它跑起来再暂停
+            if (t.status != TaskStatus.RUNNING) return
+            pauseSignals[taskId] = CompletableDeferred()
+        }
+        update(taskId) { it.copy(status = TaskStatus.PAUSED, detail = "已暂停") }
+    }
+
+    /** 继续已暂停的任务 */
+    fun resume(taskId: String) {
+        val signal = synchronized(lock) { pauseSignals.remove(taskId) }
+        signal?.complete(Unit)
+        update(taskId) { t ->
+            if (t.status == TaskStatus.PAUSED) {
+                t.copy(status = TaskStatus.RUNNING, detail = "继续执行…")
+            } else {
+                t
+            }
+        }
+    }
+
+    /** 任务在 checkpoint 处等待恢复 */
+    internal suspend fun awaitResume(taskId: String) {
+        val signal = synchronized(lock) { pauseSignals[taskId] } ?: return
+        signal.await()
+    }
+
+    /**
+     * 重试失败/取消的任务。用原始 block 重新入队。
+     */
+    fun retry(taskId: String) {
+        val block = synchronized(lock) { retryBlocks[taskId] } ?: return
+        val t = _tasks.value.firstOrNull { it.id == taskId } ?: return
+        if (!t.isFinished) return
+
+        synchronized(lock) {
+            cancelFlags.remove(taskId)
+            pendingBlocks[taskId] = block
+            _tasks.value = _tasks.value.map {
+                if (it.id == taskId) {
+                    it.copy(
+                        status = TaskStatus.QUEUED,
+                        current = 0,
+                        total = 0,
+                        detail = "",
+                        result = "",
+                        error = null,
+                        finishedAt = null,
+                    )
+                } else it
+            }
+        }
+        queue.trySend(taskId)
+    }
+
     fun cancel(taskId: String) {
-        synchronized(lock) { cancelFlags.add(taskId) }
+        val signal = synchronized(lock) {
+            cancelFlags.add(taskId)
+            pauseSignals.remove(taskId)
+        }
+        // 唤醒被暂停挂起的任务，让它有机会抛出取消
+        signal?.cancel()
         jobs[taskId]?.cancel()
         update(taskId) { t ->
             if (t.status == TaskStatus.QUEUED) {
@@ -195,11 +277,19 @@ class TaskManager(
 
     /** 移除一条已结束的任务记录 */
     fun remove(taskId: String) {
-        synchronized(lock) { _tasks.value = _tasks.value.filterNot { it.id == taskId } }
+        synchronized(lock) {
+            _tasks.value = _tasks.value.filterNot { it.id == taskId }
+            retryBlocks.remove(taskId)
+        }
     }
 
     fun clearFinished() {
-        synchronized(lock) { _tasks.value = _tasks.value.filterNot { it.isFinished } }
+        synchronized(lock) {
+            val keep = _tasks.value.filterNot { it.isFinished }
+            val removedIds = _tasks.value.filter { it.isFinished }.map { it.id }.toSet()
+            removedIds.forEach { retryBlocks.remove(it) }
+            _tasks.value = keep
+        }
     }
 
     internal fun updateProgress(taskId: String, current: Int? = null, total: Int? = null, detail: String? = null) {

@@ -40,7 +40,8 @@ class LibraryTaskService(
     ) {
         val scanner = MediaScanner(
             listDir = { id ->
-                checkCancelled()
+                // 这里在挂起函数里，可以检查取消并等待恢复
+                checkpoint()
                 dirRepo.listDirCached(library.accountId, id).entries
             }
         )
@@ -52,7 +53,7 @@ class LibraryTaskService(
                 progress(dirs, "已扫描 $dirs 个目录，找到 $files 个视频")
             },
         )
-        checkCancelled()
+        checkpoint()
         val payload = ScanTaskResult(
             dirId = dirId,
             dirName = dirName,
@@ -89,7 +90,7 @@ class LibraryTaskService(
                 progress(done, current.ifBlank { "共 $total 个" })
             },
         )
-        checkCancelled()
+        checkpoint()
         val summary = buildString {
             append("已入库 ${result.added} 个")
             if (result.updated > 0) append("，更新刮削 ${result.updated} 个")
@@ -114,7 +115,7 @@ class LibraryTaskService(
     ) {
         detail("正在拉取目录…")
         val refreshed = dirRepo.refreshDir(library.accountId, dirId)
-        checkCancelled()
+        checkpoint()
 
         detail("正在同步刮削信息…")
         val sync = libraryRepo.syncArtifactsForDir(
@@ -124,7 +125,7 @@ class LibraryTaskService(
             dirEntries = refreshed.entries,
             force = forceScrape,
         )
-        checkCancelled()
+        checkpoint()
 
         buildString {
             append("目录 ${refreshed.entries.size} 项")
@@ -156,7 +157,7 @@ class LibraryTaskService(
         val guardLimit = 300
 
         while (pending.isNotEmpty() && dirs < guardLimit) {
-            checkCancelled()
+            checkpoint()
             val id = pending.removeFirst()
             if (!visited.add(id)) continue
 

@@ -37,12 +37,17 @@ class AppContainer(app: Application) {
     val credentialStore: CredentialStore = CredentialStore(app)
     val settingsStore: SettingsStore = SettingsStore(app)
     val oauthClient: OAuthClient = OAuthClient()
+
+    /** 全局请求节流器，设置页可调整间隔 */
+    val requestThrottle: top.literpan.app.data.remote.RequestThrottle =
+        top.literpan.app.data.remote.RequestThrottle()
     val accountRepository: AccountRepository = AccountRepository(
         context = app,
         db = database,
         credentialStore = credentialStore,
         oauthClient = oauthClient,
         settings = settingsStore,
+        throttle = requestThrottle,
     )
     val directoryRepository: DirectoryRepository = DirectoryRepository(database, accountRepository)
     val libraryRepository: LibraryRepository = LibraryRepository(app, database, accountRepository)
@@ -61,6 +66,14 @@ class AppContainer(app: Application) {
     fun repairEmptyDirsOnStart() {
         appScope.launch {
             runCatching { directoryRepository.repairEmptyDirs() }
+            // 旧版本只认 NFO，只有海报的条目状态停在 none，这里一次性纠正
+            runCatching { libraryRepository.repairMetaState() }
+            // 把用户设置的请求间隔应用到节流器
+            runCatching {
+                settingsStore.requestIntervalMs.collect { ms ->
+                    requestThrottle.minIntervalMs = ms
+                }
+            }
         }
     }
 }

@@ -23,10 +23,15 @@ class RetryableException(message: String, cause: Throwable? = null) : IOExceptio
  * 按账号串行化的请求间隔门，对齐 LitePan 的 WaitRequestInterval（internal/driver/delay.go:61-83）。
  * 115 有风控，请求过密会返回 406。
  */
-class RequestThrottle(private val minIntervalMs: Long = Pan115Protocol.MIN_INTERVAL_MS) {
+class RequestThrottle(initialIntervalMs: Long = Pan115Protocol.MIN_INTERVAL_MS) {
     private val last = AtomicLong(0L)
 
+    /** 当前最小请求间隔，可在设置页调整 */
+    @Volatile
+    var minIntervalMs: Long = initialIntervalMs
+
     suspend fun acquire() {
+        val minIntervalMs = this.minIntervalMs
         if (minIntervalMs <= 0) return
         val now = System.currentTimeMillis()
         val previous = last.get()

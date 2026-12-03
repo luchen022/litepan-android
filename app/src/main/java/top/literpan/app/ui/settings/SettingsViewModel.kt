@@ -36,6 +36,12 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     val playerMode: StateFlow<PlayerMode> =
         settings.playerMode.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PlayerMode.INTERNAL)
 
+    /** 请求间隔（毫秒） */
+    val requestIntervalMs: StateFlow<Long> =
+        settings.requestIntervalMs.stateIn(
+            viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.DEFAULT_INTERVAL_MS
+        )
+
     val userAgent: StateFlow<String> =
         settings.userAgent.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.DEFAULT_UA)
 
@@ -64,6 +70,19 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setTheme(mode: ThemeMode) {
         viewModelScope.launch { settings.setThemeMode(mode) }
+    }
+
+    /** 设置请求间隔并立即作用到节流器 */
+    fun setRequestInterval(ms: Long) {
+        viewModelScope.launch {
+            settings.setRequestIntervalMs(ms)
+            container.requestThrottle.minIntervalMs = ms
+            _message.value = if (ms <= 0L) {
+                "已关闭请求间隔（不推荐，容易被 115 限流）"
+            } else {
+                "请求间隔已设为 ${ms}ms"
+            }
+        }
     }
 
     fun setPlayerMode(mode: PlayerMode) {

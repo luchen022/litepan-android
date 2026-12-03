@@ -34,6 +34,11 @@ class SettingsStore(private val context: Context) {
         prefs[KEY_COLUMNS]?.toIntOrNull() ?: 3
     }
 
+    /** 请求间隔（毫秒）。0 表示不限制 —— 但 115 有风控，不建议设太小。 */
+    val requestIntervalMs: Flow<Long> = context.dataStore.data.map { prefs ->
+        prefs[KEY_INTERVAL]?.toLongOrNull() ?: DEFAULT_INTERVAL_MS
+    }
+
     suspend fun setThemeMode(mode: ThemeMode) {
         context.dataStore.edit { it[KEY_THEME] = mode.name.lowercase() }
     }
@@ -54,11 +59,21 @@ class SettingsStore(private val context: Context) {
         context.dataStore.edit { it[KEY_COLUMNS] = columns.coerceIn(2, 4).toString() }
     }
 
+    suspend fun setRequestIntervalMs(ms: Long) {
+        context.dataStore.edit {
+            it[KEY_INTERVAL] = ms.coerceIn(0L, 5000L).toString()
+        }
+    }
+
     companion object {
         private val KEY_THEME = stringPreferencesKey("theme_mode")
         private val KEY_PLAYER = stringPreferencesKey("player_mode")
         private val KEY_UA = stringPreferencesKey("user_agent")
         private val KEY_COLUMNS = stringPreferencesKey("grid_columns")
+        private val KEY_INTERVAL = stringPreferencesKey("request_interval_ms")
+
+        /** 默认请求间隔，与 115 官方客户端接近，能避开大部分风控 */
+        const val DEFAULT_INTERVAL_MS = 800L
 
         /**
          * 默认 UA。必须是浏览器 UA，不能用 ExoPlayer 默认 UA，
