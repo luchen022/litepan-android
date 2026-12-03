@@ -97,17 +97,18 @@ jobs:
         if: steps.tests.outputs.exit != '' && steps.tests.outputs.exit != '0'
         run: exit 1
 
-      - name: Build debug APK
+      # 产出 release 包：R8 优化 + Compose 编译优化，运行比 debug 流畅得多
+      - name: Build release APK
         env:
           SIGNING_KEYSTORE_PATH: ${{ github.workspace }}/keystore/literpan-release.p12
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+        run: ./gradlew :app:assembleRelease --stacktrace --no-daemon
 
       - name: Verify signature
         id: sig
         run: |
-          APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
           BT=$(ls "$ANDROID_HOME"/build-tools 2>/dev/null | sort -V | tail -1)
           if [ -n "$BT" ] && [ -f "$ANDROID_HOME/build-tools/$BT/apksigner" ]; then
             OUT=$("$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs "$APK" 2>&1 || true)
@@ -119,7 +120,7 @@ jobs:
       - name: Prepare release asset
         id: asset
         run: |
-          APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
           SHA=$(echo "${{ github.sha }}" | cut -c1-7)
           NAME="literpan-v${{ steps.ver.outputs.name }}-b${{ github.run_number }}-${SHA}.apk"
           cp "$APK" "$NAME"

@@ -204,11 +204,14 @@ private fun EntryCard(entry: MediaEntryEntity, onClick: () -> Unit) {
                 .aspectRatio(2f / 3f),
             contentAlignment = Alignment.Center,
         ) {
-            val poster = entry.posterLocalPath?.takeIf { File(it).exists() }
-            if (poster != null) {
+            // 海报是否存在只在条目变化时算一次，不要在每帧组合里查文件系统
+            val posterPath = remember(entry.posterLocalPath) {
+                entry.posterLocalPath?.takeIf { runCatching { File(it).exists() }.getOrDefault(false) }
+            }
+            if (posterPath != null) {
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
-                        .data(File(poster))
+                        .data(File(posterPath))
                         .crossfade(true)
                         .build(),
                     contentDescription = entry.title,

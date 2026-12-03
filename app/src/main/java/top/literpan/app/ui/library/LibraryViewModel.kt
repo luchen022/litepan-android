@@ -2,6 +2,9 @@ package top.literpan.app.ui.library
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -72,6 +75,8 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     val includeSubDirs: StateFlow<Boolean> = _includeSubDirs.asStateFlow()
 
     init {
+        // 只收集一次 libraries：之前 libraries 属性（stateIn）和这里各收集一次，
+        // Room 每次变更会触发两条独立查询链，白白消耗主线程
         viewModelScope.launch {
             repo.observeLibraries().collect { list ->
                 val current = _selectedLibraryId.value
@@ -80,12 +85,13 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                 }
             }
         }
+        // flatMapLatest 保证切换库时取消上一个目录的 Flow，避免旧数据源泄漏
         viewModelScope.launch {
-            _selectedLibraryId.collect { id ->
-                if (id != null) {
-                    repo.observeEntries(id).collect { _entries.value = it }
-                }
-            }
+            _selectedLibraryId
+                .filterNotNull()
+                .distinctUntilChanged()
+                .flatMapLatest { id -> repo.observeEntries(id) }
+                .collect { _entries.value = it }
         }
     }
 

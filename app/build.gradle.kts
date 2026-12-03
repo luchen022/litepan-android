@@ -46,8 +46,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // 每次发版递增，Android 靠它判断新旧
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 6
+        versionName = "1.0.5"
     }
 
     signingConfigs {
@@ -68,14 +68,17 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // release 包经 R8 优化 + Compose 编译优化，运行显著比 debug 流畅
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (canSign) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
         debug {
-            // 若已有固定签名，debug 也用同一签名，方便本地直接覆盖安装正式包
+            // debug 不做优化，性能和体积都明显劣于 release，仅供开发调试
+            isMinifyEnabled = false
             if (canSign) {
                 signingConfig = signingConfigs.getByName("release")
             }

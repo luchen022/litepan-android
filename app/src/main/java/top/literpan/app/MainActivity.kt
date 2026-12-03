@@ -21,16 +21,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.sp
-import androidx.navigation.NavGraph.Companion.findStartDestination
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
-import kotlinx.coroutines.launch
 import top.literpan.app.data.local.DirEntryEntity
 import top.literpan.app.ui.files.FileScreen
 import top.literpan.app.ui.library.LibraryScreen
@@ -51,10 +44,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-sealed class Tab(val route: String, val label: String) {
-    data object Library : Tab("library", "影视库")
-    data object Files : Tab("files", "文件")
-    data object Settings : Tab("settings", "设置")
+sealed class Tab(val label: String) {
+    data object Library : Tab("影视库")
+    data object Files : Tab("文件")
+    data object Settings : Tab("设置")
 }
 
 private val tabs = listOf(Tab.Library, Tab.Files, Tab.Settings)
@@ -71,14 +64,14 @@ private data class PlayingState(
 
 @Composable
 private fun AppRoot(container: AppContainer) {
-    val navController = rememberNavController()
-    val backStack by navController.currentBackStackEntryAsState()
-    val current = backStack?.destination?.route
-    val scope = rememberCoroutineScope()
-
+    // 只有三个固定 Tab，不需要返回栈。
+    // 之前用 NavHost + saveState/restoreState，每次切换都要保存/恢复整个
+    // 返回栈状态，且 currentBackStackEntryAsState 在过渡期持续触发重组 ——
+    // 这是底部导航卡顿的主因。改为直接持有当前 Tab 状态即可。
+    var currentTab by remember { mutableStateOf<Tab>(Tab.Library) }
     var playing by remember { mutableStateOf<PlayingState?>(null) }
 
-    // 播放时直接全屏接管，不进入 NavHost，避免返回栈与底部栏干扰
+    // 播放时全屏接管，不显示底部栏
     playing?.let { state ->
         var resolvedUrl by remember(state) { mutableStateOf(state.url) }
         LaunchedEffect(state) {
@@ -100,18 +93,8 @@ private fun AppRoot(container: AppContainer) {
             NavigationBar {
                 tabs.forEach { tab ->
                     NavigationBarItem(
-                        selected = current == tab.route,
-                        onClick = {
-                            if (current != tab.route) {
-                                navController.navigate(tab.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            }
-                        },
+                        selected = currentTab == tab,
+                        onClick = { if (currentTab != tab) currentTab = tab },
                         icon = {
                             Icon(
                                 imageVector = when (tab) {
@@ -133,48 +116,39 @@ private fun AppRoot(container: AppContainer) {
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            NavHost(
-                navController = navController,
-                startDestination = Tab.Library.route,
-            ) {
-                composable(Tab.Library.route) {
-                    LibraryScreen(
-                        container = container,
-                        onPlayEntry = { entryId, title ->
-                            // 先进播放页（黑屏 + loading），URL 在播放页内异步解析，
-                            // 避免点了按钮后界面长时间没反应
-                            playing = PlayingState(
-                                title = title,
-                                entryId = entryId,
-                                url = null,
-                                resolving = { container.playbackController.internalUrl(entryId) },
-                            )
-                        },
-                    )
-                }
-                composable(Tab.Files.route) {
-                    FileScreen(
-                        container = container,
-                        onPlay = { item ->
-                            playing = PlayingState(
-                                title = item.name,
-                                fileItem = item,
-                                url = null,
-                                resolving = {
-                                    val acc = container.accountRepository.defaultAccount()
-                                    if (acc != null) {
-                                        container.playbackController.internalUrlForFile(acc.id, item)
-                                    } else {
-                                        null
-                                    }
-                                },
-                            )
-                        },
-                    )
-                }
-                composable(Tab.Settings.route) {
-                    SettingsScreen(container = container)
-                }
+            when (currentTab) {
+                Tab.Library -> LibraryScreen(
+                    container = container,
+                    onPlayEntry = { entryId, title ->
+                        playing = PlayingState(
+                            title = title,
+                            entryId = entryId,
+                            url = null,
+                            resolving = { container.playbackController.internalUrl(entryId) },
+                        )
+                    },
+                )
+
+                Tab.Files -> FileScreen(
+                    container = container,
+                    onPlay = { item ->
+                        playing = PlayingState(
+                            title = item.name,
+                            fileItem = item,
+                            url = null,
+                            resolving = {
+                                val acc = container.accountRepository.defaultAccount()
+                                if (acc != null) {
+                                    container.playbackController.internalUrlForFile(acc.id, item)
+                                } else {
+                                    null
+                                }
+                            },
+                        )
+                    },
+                )
+
+                Tab.Settings -> SettingsScreen(container = container)
             }
         }
     }
