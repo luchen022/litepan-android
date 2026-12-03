@@ -10,6 +10,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
 
+    # 发布 Release 需要写权限
+    permissions:
+      contents: write
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -26,18 +30,27 @@ jobs:
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "sdk.dir=$SDK" > local.properties
 
-      # 从 Secrets 还原固定签名库 —— 保证每次构建签名一致，可覆盖升级
+      # 从 Secrets 还原固定签名库 —— 保证每次签名一致，可覆盖升级
       - name: Restore signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
         run: |
           if [ -z "$KEYSTORE_B64" ]; then
-            echo "::warning::SIGNING_KEYSTORE_BASE64 未配置，本次将使用 debug 签名，无法覆盖安装正式包"
+            echo "::warning::SIGNING_KEYSTORE_BASE64 未配置，本次使用 debug 签名，无法覆盖安装正式包"
             exit 0
           fi
           mkdir -p keystore
-          echo "$KEYSTORE_B64" | base64 -d > keystore/literpan-release.p12
+          printf '%s' "$KEYSTORE_B64" | base64 -d > keystore/literpan-release.p12
           echo "keystore restored: $(stat -c%s keystore/literpan-release.p12) bytes"
+
+      - name: Read app version
+        id: ver
+        run: |
+          VN=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | head -1 | sed -E 's/versionName = "([^"]+)"/\1/')
+          VC=$(grep -oE 'versionCode = [0-9]+' app/build.gradle.kts | head -1 | grep -oE '[0-9]+')
+          echo "name=$VN" >> "$GITHUB_OUTPUT"
+          echo "code=$VC" >> "$GITHUB_OUTPUT"
+          echo "version: $VN (code $VC)"
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
@@ -50,18 +63,60 @@ jobs:
         run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
 
       - name: Verify signature
+        id: sig
         run: |
           APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
-          echo "APK: $APK"
           BT=$(ls "$ANDROID_HOME"/build-tools 2>/dev/null | sort -V | tail -1)
-          if [ -n "$BT" ]; then
-            "$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs "$APK" || true
+          if [ -n "$BT" ] && [ -f "$ANDROID_HOME/build-tools/$BT/apksigner" ]; then
+            OUT=$("$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs "$APK" 2>&1 || true)
+            echo "$OUT"
+            FP=$(echo "$OUT" | grep -i "SHA-256 digest" | head -1 | sed -E 's/.*SHA-256 digest:\s*//')
+            echo "fingerprint=$FP" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Upload APK
+      - name: Prepare release asset
+        id: asset
+        run: |
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+          NAME="literpan-v${{ steps.ver.outputs.name }}-b${{ github.run_number }}-${SHA}.apk"
+          cp "$APK" "$NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "asset: $NAME ($(stat -c%s "$NAME") bytes)"
+
+      # 每次构建都发布到 Release；同一版本号共用一个 Release，历史 APK 作为多个 asset 保留
+      - name: Publish to Release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.name }}
+          name: literpan v${{ steps.ver.outputs.name }}
+          prerelease: false
+          make_latest: true
+          files: ${{ steps.asset.outputs.name }}
+          body: |
+            ## literpan v${{ steps.ver.outputs.name }}
+
+            | 项 | 值 |
+            |---|---|
+            | versionCode | `${{ steps.ver.outputs.code }}` |
+            | 构建号 | `b${{ github.run_number }}` |
+            | 提交 | `${{ github.sha }}` |
+            | 证书 SHA-256 | `${{ steps.sig.outputs.fingerprint }}` |
+
+            ### 安装说明
+
+            签名固定，可直接覆盖升级，无需卸载。
+            （首次从旧版临时签名包迁移，需卸载一次。）
+
+            下载下方 `.apk` 文件，传到手机安装即可。
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: literpan-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: literpan-apk-b${{ github.run_number }}
+          path: ${{ steps.asset.outputs.name }}
           if-no-files-found: error
           retention-days: 30
