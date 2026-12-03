@@ -1,6 +1,13 @@
 package top.literpan.app.ui.library
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -54,7 +61,7 @@ import top.literpan.app.AppContainer
 import top.literpan.app.data.local.MediaEntryEntity
 import top.literpan.app.ui.common.EmptyState
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun LibraryScreen(
     container: AppContainer,
@@ -68,11 +75,19 @@ fun LibraryScreen(
     val entries by vm.entries.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val pickerOpen by vm.pickerOpen.collectAsStateWithLifecycle()
+    val query by vm.query.collectAsStateWithLifecycle()
+    val onlyWithMeta by vm.searchOnlyWithMeta.collectAsStateWithLifecycle()
+    val managerOpen by vm.managerOpen.collectAsStateWithLifecycle()
 
     val snackbar = remember { SnackbarHostState() }
     var showCreate by remember { mutableStateOf(false) }
     var showAddMenu by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
+    var showRename by remember { mutableStateOf(false) }
+    var showLibraryMenu by remember { mutableStateOf(false) }
     var detailEntry by remember { mutableStateOf<MediaEntryEntity?>(null) }
+
+    val currentLibrary = libraries.firstOrNull { it.id == selectedId }
 
     LaunchedEffect(message) {
         message?.let {
@@ -86,6 +101,9 @@ fun LibraryScreen(
             TopAppBar(
                 title = { Text("影视库") },
                 actions = {
+                    IconButton(onClick = { showSearch = !showSearch }) {
+                        Icon(Icons.Default.Search, contentDescription = "搜索")
+                    }
                     IconButton(onClick = { showCreate = true }) {
                         Icon(Icons.Default.Add, contentDescription = "新建库")
                     }
@@ -127,19 +145,64 @@ fun LibraryScreen(
                     edgePadding = 12.dp,
                 ) {
                     libraries.forEach { lib ->
+                        // 长按当前 Tab 打开库操作菜单（改名 / 管理文件）
                         Tab(
                             selected = lib.id == selectedId,
                             onClick = { vm.selectLibrary(lib.id) },
+                            modifier = Modifier.combinedClickable(
+                                onClick = { vm.selectLibrary(lib.id) },
+                                onLongClick = {
+                                    if (lib.id == selectedId) showLibraryMenu = true
+                                },
+                            ),
                             text = { Text(lib.name) },
                         )
                     }
                 }
 
-                if (entries.isEmpty()) {
-                    EmptyState(
-                        title = "这个库还没有内容",
-                        hint = "点右上角影片按钮，从网盘选择视频入库。",
+                // 搜索栏：点搜索图标展开
+                if (showSearch) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { vm.setQuery(it) },
+                        placeholder = { Text("搜索标题、文件名、简介") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (query.isNotEmpty()) {
+                                IconButton(onClick = { vm.setQuery("") }) {
+                                    Icon(Icons.Default.Clear, contentDescription = "清除")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 12.dp, bottom = 4.dp),
+                    ) {
+                        Checkbox(
+                            checked = onlyWithMeta,
+                            onCheckedChange = { vm.setSearchOnlyWithMeta(it) },
+                        )
+                        Text("只看已配置元数据", fontSize = 13.sp)
+                    }
+                }
+
+                if (entries.isEmpty()) {
+                    if (query.isNotEmpty()) {
+                        EmptyState(
+                            title = "没有匹配的结果",
+                            hint = "换个关键词试试，或者清空搜索回到全部内容。",
+                        )
+                    } else {
+                        EmptyState(
+                            title = "这个库还没有内容",
+                            hint = "点右上角影片按钮，从网盘选择视频入库。",
+                        )
+                    }
                 } else {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(3),
@@ -172,8 +235,43 @@ fun LibraryScreen(
             )
         }
 
+        // 库操作菜单（长按 Tab 触发）
+        if (showLibraryMenu) {
+            LibraryActionsSheet(
+                library = currentLibrary,
+                onDismiss = { showLibraryMenu = false },
+                onRename = {
+                    showLibraryMenu = false
+                    showRename = true
+                },
+                onManageFiles = {
+                    showLibraryMenu = false
+                    vm.openManager()
+                },
+                onDelete = {
+                    showLibraryMenu = false
+                    currentLibrary?.let { vm.deleteLibrary(it.id) }
+                },
+            )
+        }
+
+        if (showRename && currentLibrary != null) {
+            RenameLibraryDialog(
+                current = currentLibrary!!.name,
+                onDismiss = { showRename = false },
+                onConfirm = { newName ->
+                    vm.renameLibrary(currentLibrary!!.id, newName)
+                    showRename = false
+                },
+            )
+        }
+
         if (pickerOpen) {
             AddVideoSheet(vm = vm, onDismiss = { vm.closePicker() })
+        }
+
+        if (managerOpen) {
+            LibraryFilesSheet(vm = vm, onDismiss = { vm.closeManager() })
         }
 
         detailEntry?.let { entry ->

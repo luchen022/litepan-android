@@ -43,6 +43,53 @@ class LibraryRepository(
 
     suspend fun library(id: String): LibraryEntity? = db.libraryDao().get(id)
 
+    /** 库内搜索：标题 / 文件名 / 路径 / 简介 */
+    fun searchEntries(
+        libraryId: String,
+        keyword: String,
+        onlyWithMeta: Boolean = false,
+    ): Flow<List<MediaEntryEntity>> =
+        db.libraryDao().searchEntries(libraryId, keyword.trim(), onlyWithMeta)
+
+    // ---------------------------------------------------------------- 改名
+
+    /** 重命名影视库。名称不能为空，首尾空格会去掉。 */
+    suspend fun renameLibrary(libraryId: String, newName: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val trimmed = newName.trim()
+            if (trimmed.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("名称不能为空"))
+            }
+            if (trimmed.length > 40) {
+                return@withContext Result.failure(IllegalArgumentException("名称不能超过 40 个字符"))
+            }
+            val lib = db.libraryDao().get(libraryId)
+                ?: return@withContext Result.failure(IllegalStateException("库不存在"))
+            // 同名检查（排除自己）
+            val duplicate = db.libraryDao().getAll()
+                .any { it.id != libraryId && it.name.equals(trimmed, ignoreCase = true) }
+            if (duplicate) {
+                return@withContext Result.failure(IllegalArgumentException("已有同名的库"))
+            }
+            runCatching { db.libraryDao().upsert(lib.copy(name = trimmed)) }
+                .fold(
+                    onSuccess = { Result.success(Unit) },
+                    onFailure = { Result.failure(it) },
+                )
+        }
+
+    /** 设置库封面图 */
+    suspend fun setLibraryCover(libraryId: String, bytes: ByteArray): String =
+        withContext(Dispatchers.IO) {
+            val lib = db.libraryDao().get(libraryId)
+                ?: throw IllegalStateException("库不存在")
+            val dir = File(File(root, libraryId), "cover").apply { mkdirs() }
+            val target = File(dir, "cover.jpg")
+            target.writeBytes(bytes)
+            db.libraryDao().upsert(lib.copy(coverPath = target.absolutePath))
+            target.absolutePath
+        }
+
     suspend fun createLibrary(name: String, accountId: String, remoteRootId: String): LibraryEntity =
         withContext(Dispatchers.IO) {
             val entity = LibraryEntity(
@@ -129,6 +176,9 @@ class LibraryRepository(
     }
 
     suspend fun entry(entryId: String): MediaEntryEntity? = db.libraryDao().getEntry(entryId)
+
+    /** 库内条目总数 */
+    suspend fun entriesCount(libraryId: String): Int = db.libraryDao().countEntries(libraryId)
 
     /** 上传 NFO：原样保存并解析。 */
     suspend fun attachNfo(entryId: String, nfoText: String): NfoData =

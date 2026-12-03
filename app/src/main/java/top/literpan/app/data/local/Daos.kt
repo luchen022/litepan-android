@@ -161,6 +161,33 @@ interface LibraryDao {
     @Query("SELECT * FROM media_entries WHERE libraryId = :libraryId ORDER BY addedAt DESC")
     suspend fun getEntries(libraryId: String): List<MediaEntryEntity>
 
+    /**
+     * 库内搜索。关键词匹配标题、原始文件名、简介，空关键词返回全部。
+     * 用 LIKE 做本地过滤，不打网络 —— 库里条目数量有限，足够快。
+     */
+    @Query(
+        """
+        SELECT * FROM media_entries
+        WHERE libraryId = :libraryId
+          AND (:keyword = ''
+               OR title LIKE '%' || :keyword || '%'
+               OR remoteFileName LIKE '%' || :keyword || '%'
+               OR remotePath LIKE '%' || :keyword || '%'
+               OR plot LIKE '%' || :keyword || '%')
+          AND (:onlyWithMeta = 0 OR metaState != 'none')
+        ORDER BY addedAt DESC
+        """
+    )
+    fun searchEntries(
+        libraryId: String,
+        keyword: String,
+        onlyWithMeta: Boolean,
+    ): Flow<List<MediaEntryEntity>>
+
+    /** 库内条目总数，用于管理页展示 */
+    @Query("SELECT COUNT(*) FROM media_entries WHERE libraryId = :libraryId")
+    suspend fun countEntries(libraryId: String): Int
+
     @Query("SELECT * FROM media_entries WHERE id = :id")
     suspend fun getEntry(id: String): MediaEntryEntity?
 

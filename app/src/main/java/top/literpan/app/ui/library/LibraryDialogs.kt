@@ -1,5 +1,13 @@
 package top.literpan.app.ui.library
 
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material3.ListItem
+import androidx.compose.ui.text.font.FontWeight
+import top.literpan.app.data.local.LibraryEntity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -600,6 +608,95 @@ private fun ManualMetaDialog(entry: MediaEntryEntity, vm: LibraryViewModel, onDi
                     onDismiss()
                 },
             ) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+/** 库操作菜单（长按 Tab 弹出） */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LibraryActionsSheet(
+    library: LibraryEntity?,
+    onDismiss: () -> Unit,
+    onRename: () -> Unit,
+    onManageFiles: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    if (library == null) return
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text(
+                library.name,
+                style = MaterialTheme.typography.titleLarge,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                "选择要对这个库执行的操作",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
+            )
+
+            ListItem(
+                headlineContent = { Text("重命名") },
+                supportingContent = { Text("修改库的显示名称") },
+                leadingContent = { Icon(Icons.Default.Edit, contentDescription = null) },
+                modifier = Modifier.clickable(onClick = onRename),
+            )
+            ListItem(
+                headlineContent = { Text("管理文件") },
+                supportingContent = { Text("浏览这个库包含的文件夹，可单独刷新某个目录") },
+                leadingContent = { Icon(Icons.Default.Folder, contentDescription = null) },
+                modifier = Modifier.clickable(onClick = onManageFiles),
+            )
+            ListItem(
+                headlineContent = {
+                    Text("删除这个库", color = MaterialTheme.colorScheme.error)
+                },
+                supportingContent = { Text("同时删除库内已入库的条目与本地元数据") },
+                leadingContent = {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                },
+                modifier = Modifier.clickable(onClick = onDelete),
+            )
+            Spacer(Modifier.size(8.dp))
+        }
+    }
+}
+
+/** 重命名库 */
+@Composable
+fun RenameLibraryDialog(
+    current: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var name by remember { mutableStateOf(current) }
+    val valid = name.trim().isNotEmpty() && name.trim() != current
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("重命名影视库") },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { if (it.length <= 40) name = it },
+                label = { Text("库名称") },
+                singleLine = true,
+                isError = name.trim().isEmpty(),
+                supportingText = {
+                    Text("${name.trim().length}/40")
+                },
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(name) }, enabled = valid) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )

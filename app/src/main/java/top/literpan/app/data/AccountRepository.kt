@@ -304,12 +304,58 @@ class DirectoryRepository(
         db.dirDao().markEmptyDirsDirty()
     }
 
+    /**
+     * 强制刷新单个目录：忽略缓存，直接请求 115 并覆盖写回数据库。
+     * 库管理页的「刷新这个目录」用它 —— 必须是真刷新，不能读缓存。
+     *
+     * @return 刷新后的条目与是否有变化
+     */
+    suspend fun refreshDir(
+        accountId: String,
+        dirId: String,
+    ): RefreshDirResult = withContext(Dispatchers.IO) {
+        val before = db.dirDao().getEntries(accountId, dirId)
+        val remote = accounts.apiFor(accountId).listFilesAll(dirId)
+        val mapped = remote.mapIndexed { index, e ->
+            DirEntryEntity(
+                accountId = accountId,
+                parentId = dirId,
+                itemId = e.entryId,
+                name = e.entryName,
+                isDir = e.isDirectory,
+                size = e.entrySize,
+                pickCode = e.entryPickCode.ifBlank { null },
+                sha1 = e.entrySha1.ifBlank { null },
+                thumb = e.entryThumb.ifBlank { null },
+                modifiedAt = e.entryModifiedAt,
+                sortIndex = index,
+            )
+        }.filter { it.itemId.isNotBlank() && it.name.isNotBlank() }
+
+        db.dirDao().replaceEntries(accountId, dirId, "", mapped)
+
+        // 简单比对：数量或名称集合变化即视为有变化
+        val changed = before.size != mapped.size ||
+            before.map { it.itemId }.toSet() != mapped.map { it.itemId }.toSet()
+
+        RefreshDirResult(
+            entries = mapped.map { it.toScanEntry() },
+            changed = changed,
+        )
+    }
+
     suspend fun stats(accountId: String): DirStats =
         DirStats(db.dirDao().countDirs(accountId), db.dirDao().countItems(accountId))
 
     suspend fun statsAll(): DirStats =
         DirStats(db.dirDao().countAllDirs(), db.dirDao().countAllItems())
 }
+
+/** 单目录强制刷新的结果 */
+data class RefreshDirResult(
+    val entries: List<ScanEntry>,
+    val changed: Boolean,
+)
 
 /** 扫描器 / 选择器用的目录读取结果 */
 data class CachedDirResult(

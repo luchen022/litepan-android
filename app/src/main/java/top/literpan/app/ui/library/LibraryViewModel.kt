@@ -3,6 +3,9 @@ package top.literpan.app.ui.library
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +28,7 @@ import top.literpan.app.domain.ScanEntry
 /** 添加方式：逐个选文件，或选中文件夹递归扫描 */
 enum class AddMode { FILES, FOLDER }
 
+@OptIn(FlowPreview::class)
 class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     private val repo = container.libraryRepository
@@ -42,6 +46,17 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _entries = MutableStateFlow<List<MediaEntryEntity>>(emptyList())
     val entries: StateFlow<List<MediaEntryEntity>> = _entries.asStateFlow()
+
+    /** 搜索关键词。非空时列表切到搜索结果，空则显示本库全部条目 */
+    private val _query = MutableStateFlow("")
+    val query: StateFlow<String> = _query.asStateFlow()
+
+    private val _searchOnlyWithMeta = MutableStateFlow(false)
+    val searchOnlyWithMeta: StateFlow<Boolean> = _searchOnlyWithMeta.asStateFlow()
+
+    /** 搜索中（结果来自数据库 LIKE 查询） */
+    private val _searching = MutableStateFlow(false)
+    val searching: StateFlow<Boolean> = _searching.asStateFlow()
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
@@ -95,18 +110,54 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                 }
             }
         }
-        // flatMapLatest 保证切换库时取消上一个目录的 Flow，避免旧数据源泄漏
+        // 库切换 + 关键词变化共同驱动列表。
+        // 关键词为空走 observeEntries（全部）；非空走 searchEntries（本地 LIKE）。
+        // flatMapLatest 保证上一次查询被取消，不会泄漏数据源。
         viewModelScope.launch {
-            _selectedLibraryId
-                .filterNotNull()
-                .distinctUntilChanged()
-                .flatMapLatest { id -> repo.observeEntries(id) }
+            combine(
+                _selectedLibraryId.filterNotNull().distinctUntilChanged(),
+                _query.debounce(300).distinctUntilChanged(),
+                _searchOnlyWithMeta.distinctUntilChanged(),
+            ) { libId, q, onlyMeta -> Triple(libId, q.trim(), onlyMeta) }
+                .flatMapLatest { (libId, q, onlyMeta) ->
+                    _searching.value = q.isNotEmpty()
+                    if (q.isEmpty()) {
+                        repo.observeEntries(libId)
+                    } else {
+                        repo.searchEntries(libId, q, onlyMeta)
+                    }
+                }
                 .collect { _entries.value = it }
         }
     }
 
     fun selectLibrary(id: String) {
         _selectedLibraryId.value = id
+    }
+
+    // ---------------------------------------------------------------- 搜索
+
+    fun setQuery(text: String) {
+        _query.value = text
+    }
+
+    fun clearQuery() {
+        _query.value = ""
+        _searchOnlyWithMeta.value = false
+    }
+
+    fun setSearchOnlyWithMeta(only: Boolean) {
+        _searchOnlyWithMeta.value = only
+    }
+
+    // ---------------------------------------------------------------- 改名
+
+    fun renameLibrary(libraryId: String, newName: String) {
+        viewModelScope.launch {
+            repo.renameLibrary(libraryId, newName)
+                .onSuccess { _message.value = "已改名为「${newName.trim()}」" }
+                .onFailure { _message.value = "改名失败：${it.message}" }
+        }
     }
 
     fun createLibrary(name: String, accountId: String, remoteRootId: String) {
@@ -383,6 +434,173 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    // ---------------------------------------------------------- 库文件管理
+
+    private val _managerOpen = MutableStateFlow(false)
+    val managerOpen: StateFlow<Boolean> = _managerOpen.asStateFlow()
+
+    /** 管理页当前路径栈 */
+    private val _managerStack = MutableStateFlow<List<ManagerCrumb>>(emptyList())
+    val managerStack: StateFlow<List<ManagerCrumb>> = _managerStack.asStateFlow()
+
+    /** 管理页当前目录的子项 */
+    private val _managerItems = MutableStateFlow<List<ManagerItem>>(emptyList())
+    val managerItems: StateFlow<List<ManagerItem>> = _managerItems.asStateFlow()
+
+    private val _managerBusy = MutableStateFlow(false)
+    val managerBusy: StateFlow<Boolean> = _managerBusy.asStateFlow()
+
+    /** 正在刷新的目录 id 集合，用于给单行转菊花 */
+    private val _refreshingDirs = MutableStateFlow<Set<String>>(emptySet())
+    val refreshingDirs: StateFlow<Set<String>> = _refreshingDirs.asStateFlow()
+
+    private val _managerStats = MutableStateFlow<ManagerStats?>(null)
+    val managerStats: StateFlow<ManagerStats?> = _managerStats.asStateFlow()
+
+    /** 管理页刷新后的结果提示 */
+    private val _managerNotice = MutableStateFlow<String?>(null)
+    val managerNotice: StateFlow<String?> = _managerNotice.asStateFlow()
+
+    fun openManager() {
+        val lib = libraries.value.firstOrNull { it.id == _selectedLibraryId.value } ?: run {
+            _message.value = "请先选择一个影视库"
+            return
+        }
+        _managerOpen.value = true
+        _managerStack.value = listOf(ManagerCrumb(lib.remoteRootId, "库根目录"))
+        loadManagerDir(lib.accountId, lib.remoteRootId, forceRefresh = false)
+        refreshManagerStats(lib.id)
+    }
+
+    fun closeManager() {
+        _managerOpen.value = false
+        _managerItems.value = emptyList()
+        _managerStack.value = emptyList()
+        _refreshingDirs.value = emptySet()
+        _managerNotice.value = null
+    }
+
+    /** 管理页进入子目录 */
+    fun managerEnter(dirId: String, dirName: String) {
+        val lib = libraries.value.firstOrNull { it.id == _selectedLibraryId.value } ?: return
+        _managerStack.value = _managerStack.value + ManagerCrumb(dirId, dirName)
+        loadManagerDir(lib.accountId, dirId, forceRefresh = false)
+    }
+
+    fun managerUp() {
+        val stack = _managerStack.value
+        if (stack.size <= 1) return
+        val lib = libraries.value.firstOrNull { it.id == _selectedLibraryId.value } ?: return
+        val newStack = stack.dropLast(1)
+        _managerStack.value = newStack
+        loadManagerDir(lib.accountId, newStack.last().dirId, forceRefresh = false)
+    }
+
+    /** 读一层目录。forceRefresh=false 走缓存 */
+    private fun loadManagerDir(accountId: String, dirId: String, forceRefresh: Boolean) {
+        viewModelScope.launch {
+            _managerBusy.value = true
+            runCatching {
+                val entries = if (forceRefresh) {
+                    dirRepo.refreshDir(accountId, dirId).entries
+                } else {
+                    dirRepo.listDirCached(accountId, dirId).entries
+                }
+                _managerItems.value = entries.map { ManagerItem.from(it) }
+            }.onFailure {
+                _message.value = "读取目录失败：${it.message}"
+            }
+            _managerBusy.value = false
+        }
+    }
+
+    /**
+     * 强制刷新指定目录（绕过缓存并更新缓存）。
+     * 这是管理页的核心能力：只刷一个文件夹，不影响其他目录。
+     */
+    fun refreshDir(dirId: String, dirName: String) {
+        val lib = libraries.value.firstOrNull { it.id == _selectedLibraryId.value } ?: return
+        viewModelScope.launch {
+            _refreshingDirs.value = _refreshingDirs.value + dirId
+            _managerNotice.value = null
+            runCatching {
+                val result = dirRepo.refreshDir(lib.accountId, dirId)
+                // 当前显示的就是这个目录时立即更新列表
+                if (_managerStack.value.lastOrNull()?.dirId == dirId) {
+                    _managerItems.value = result.entries.map { ManagerItem.from(it) }
+                }
+                _managerNotice.value = if (result.changed) {
+                    "「$dirName」已刷新，有变化（${result.entries.size} 项）"
+                } else {
+                    "「$dirName」已刷新，无变化（${result.entries.size} 项）"
+                }
+                refreshManagerStats(lib.id)
+            }.onFailure {
+                _managerNotice.value = "「$dirName」刷新失败：${it.message}"
+            }
+            _refreshingDirs.value = _refreshingDirs.value - dirId
+        }
+    }
+
+    /** 刷新当前所在目录 */
+    fun refreshCurrentDir() {
+        val crumb = _managerStack.value.lastOrNull() ?: return
+        refreshDir(crumb.dirId, crumb.name)
+    }
+
+    /** 递归刷新当前目录下的所有子目录 */
+    fun refreshCurrentDirRecursive() {
+        val lib = libraries.value.firstOrNull { it.id == _selectedLibraryId.value } ?: return
+        val crumb = _managerStack.value.lastOrNull() ?: return
+        viewModelScope.launch {
+            _managerBusy.value = true
+            val done = java.util.concurrent.atomic.AtomicInteger(0)
+            var failed = 0
+            runCatching {
+                // 先收集所有子目录
+                val pending = ArrayDeque<String>()
+                pending.add(crumb.dirId)
+                val visited = mutableSetOf<String>()
+                var guard = 0
+
+                while (pending.isNotEmpty() && guard < 300) {
+                    val id = pending.removeFirst()
+                    if (!visited.add(id)) continue
+                    guard++
+                    _managerNotice.value = "正在刷新 ${done.get()} 个目录…"
+                    val result = runCatching { dirRepo.refreshDir(lib.accountId, id) }
+                    result.onSuccess { r ->
+                        done.incrementAndGet()
+                        r.entries.filter { it.isDir }.forEach { pending.add(it.id) }
+                    }.onFailure { failed++ }
+                }
+                _managerNotice.value = buildString {
+                    append("递归刷新完成，共 ${done.get()} 个目录")
+                    if (failed > 0) append("，失败 $failed 个")
+                }
+                val dir = dirRepo.listDirCached(lib.accountId, crumb.dirId)
+                _managerItems.value = dir.entries.map { ManagerItem.from(it) }
+                refreshManagerStats(lib.id)
+            }.onFailure {
+                _managerNotice.value = "递归刷新失败：${it.message}"
+            }
+            _managerBusy.value = false
+        }
+    }
+
+    /** 统计库里已入库的条目数，以及当前目录的网盘项目数 */
+    private fun refreshManagerStats(libraryId: String) {
+        viewModelScope.launch {
+            runCatching {
+                val entries = repo.entriesCount(libraryId)
+                _managerStats.value = ManagerStats(
+                    libraryEntryCount = entries,
+                    remoteItemCount = _managerItems.value.size,
+                )
+            }
+        }
+    }
+
     // ---------------------------------------------------------- 元数据
 
     fun attachNfo(entryId: String, nfoText: String) {
@@ -475,3 +693,32 @@ private fun ScanEntry.toPickerItem(parentId: String): PickerItem? {
         isMedia = !isDir && MediaFormats.isMedia(name),
     )
 }
+
+/** 管理页路径项 */
+data class ManagerCrumb(val dirId: String, val name: String)
+
+/** 管理页的一个网盘项目 */
+data class ManagerItem(
+    val itemId: String,
+    val name: String,
+    val isDir: Boolean,
+    val size: Long,
+    val isMedia: Boolean,
+) {
+    companion object {
+        fun from(e: ScanEntry) = ManagerItem(
+            itemId = e.id,
+            name = e.name,
+            isDir = e.isDir,
+            size = e.size,
+            isMedia = !e.isDir && MediaFormats.isMedia(e.name),
+        )
+    }
+}
+
+data class ManagerStats(
+    /** 该库已入库的条目数 */
+    val libraryEntryCount: Int,
+    /** 当前目录下的网盘项目数 */
+    val remoteItemCount: Int,
+)
