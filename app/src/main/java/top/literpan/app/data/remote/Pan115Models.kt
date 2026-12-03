@@ -1,55 +1,57 @@
 package top.literpan.app.data.remote
 
-/** 115 统一响应外壳（transport.go:50-55） */
-data class Pan115Envelope(
-    val state: Any? = null,
-    val code: Long = 0,
-    val message: String = "",
-    val data: Any? = null,
-) {
-    /** state 兼容 true / 1 / "true" 三种形式（transport.go:205-222） */
-    val isSuccess: Boolean
-        get() = when (state) {
-            null -> true
-            is Boolean -> state
-            is Number -> state.toInt() == 1
-            is String -> state.trim().equals("true", ignoreCase = true)
-            else -> false
-        }
-}
+import com.squareup.moshi.Json
+import com.squareup.moshi.JsonClass
 
-/** 目录/文件条目，字段名沿用 115 返回的缩写（models.go:22-51） */
+/**
+ * 115 目录/文件条目。
+ *
+ * **每个字段都必须显式声明 @Json 名**，因为 115 返回的是下划线风格
+ * （file_id / file_name / file_category / size_byte），
+ * Moshi 默认按属性名匹配，驼峰属性不写注解会永远解析不到。
+ *
+ * 字段来源 drivers/115_Open/models.go:18-50。
+ */
+@JsonClass(generateAdapter = false)
 data class Pan115FileEntry(
-    val fid: String? = null,
-    val fileId: String? = null,
-    val fn: String? = null,
-    val fileName: String? = null,
-    val fc: String? = null,
-    val fileCategory: String? = null,
-    val aid: String? = null,
-    val pid: String? = null,
-    val parentId: String? = null,
-    val pc: String? = null,
-    val pickCode: String? = null,
-    val pickcode: String? = null,
-    val sha1: String? = null,
-    val sizeByte: String? = null,
-    val s: String? = null,
-    val fs: String? = null,
-    val size: String? = null,
-    val thumb: String? = null,
-    val thumbnail: String? = null,
-    val upt: String? = null,
-    val t: String? = null,
-    val uetime: String? = null,
-    val code: String? = null,
+    @Json(name = "fid") val fid: String? = null,
+    @Json(name = "file_id") val fileId: String? = null,
+    @Json(name = "fn") val fn: String? = null,
+    @Json(name = "file_name") val fileName: String? = null,
+    @Json(name = "fc") val fc: String? = null,
+    @Json(name = "file_category") val fileCategory: String? = null,
+    @Json(name = "aid") val aid: String? = null,
+    @Json(name = "pid") val pid: String? = null,
+    @Json(name = "cid") val cid: String? = null,
+    @Json(name = "parent_id") val parentId: String? = null,
+    @Json(name = "pc") val pc: String? = null,
+    @Json(name = "pick_code") val pickCode: String? = null,
+    @Json(name = "pickcode") val pickcode: String? = null,
+    @Json(name = "code") val code: String? = null,
+    @Json(name = "sha1") val sha1: String? = null,
+    @Json(name = "size_byte") val sizeByte: String? = null,
+    @Json(name = "s") val s: String? = null,
+    @Json(name = "fs") val fs: String? = null,
+    @Json(name = "size") val size: String? = null,
+    @Json(name = "thumb") val thumb: String? = null,
+    @Json(name = "thumbnail") val thumbnail: String? = null,
+    @Json(name = "upt") val upt: String? = null,
+    @Json(name = "t") val t: String? = null,
+    @Json(name = "uet") val uetime: String? = null,
+    @Json(name = "utime") val utime: String? = null,
+    @Json(name = "ptime") val ptime: String? = null,
+    @Json(name = "uppt") val uppt: String? = null,
 ) {
     val entryId: String
-        get() = (fid?.trim().orEmpty().ifBlank { fileId?.trim().orEmpty() })
+        get() = fid?.trim().orEmpty().ifBlank { fileId?.trim().orEmpty() }
 
     val entryName: String
-        get() = (fn?.trim().orEmpty().ifBlank { fileName?.trim().orEmpty() })
+        get() = fn?.trim().orEmpty().ifBlank { fileName?.trim().orEmpty() }
 
+    /**
+     * 是否目录。fc / file_category 为 "0" 表示目录。
+     * 优先用 file_category，缺失时回退 fc。
+     */
     val isDirectory: Boolean
         get() {
             val category = fileCategory?.trim().orEmpty()
@@ -71,10 +73,10 @@ data class Pan115FileEntry(
         get() = sha1?.trim().orEmpty()
 
     val entryThumb: String
-        get() = (thumb?.trim().orEmpty().ifBlank { thumbnail?.trim().orEmpty() })
+        get() = thumb?.trim().orEmpty().ifBlank { thumbnail?.trim().orEmpty() }
 
     val entryModifiedAt: Long
-        get() = listOf(upt, t, uetime)
+        get() = listOf(upt, t, uetime, uppt)
             .mapNotNull { it?.trim()?.toLongOrNull() }
             .firstOrNull { it > 0 } ?: 0L
 

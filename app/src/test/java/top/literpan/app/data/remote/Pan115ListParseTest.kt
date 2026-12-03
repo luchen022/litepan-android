@@ -107,4 +107,57 @@ class Pan115ListParseTest {
         val page = moshi.adapter(ListPageResponse::class.java).fromJson(json)
         assertTrue(page!!.data!![0].isDirectory)
     }
+
+    /**
+     * 回归测试：下划线字段必须能解析。
+     * 曾经因为 Pan115FileEntry 缺 @Json 注解，file_id / file_name / file_category
+     * 全部解析成 null，导致目录永远显示为空。
+     */
+    @Test
+    fun `下划线命名的字段必须正确解析`() {
+        val json = """
+            {
+              "state": true,
+              "count": 1,
+              "data": [
+                {
+                  "file_id": "3070000000000000009",
+                  "file_name": "另一种形态的目录",
+                  "file_category": "0",
+                  "parent_id": "0",
+                  "size_byte": "0"
+                }
+              ]
+            }
+        """.trimIndent()
+        val page = moshi.adapter(ListPageResponse::class.java).fromJson(json)
+        val item = page!!.data!![0]
+        assertEquals("3070000000000000009", item.entryId)
+        assertEquals("另一种形态的目录", item.entryName)
+        assertTrue(item.isDirectory)
+    }
+
+    @Test
+    fun `pick_code 与 size_byte 下划线字段`() {
+        val json = """
+            {
+              "state": true,
+              "count": 1,
+              "data": [
+                {
+                  "file_id": "1",
+                  "file_name": "a.mkv",
+                  "file_category": "1",
+                  "pick_code": "xyz789",
+                  "size_byte": "987654321"
+                }
+              ]
+            }
+        """.trimIndent()
+        val page = moshi.adapter(ListPageResponse::class.java).fromJson(json)
+        val item = page!!.data!![0]
+        assertEquals("xyz789", item.entryPickCode)
+        assertEquals(987654321L, item.entrySize)
+        assertTrue(!item.isDirectory)
+    }
 }
