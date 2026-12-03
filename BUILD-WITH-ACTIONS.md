@@ -34,12 +34,45 @@ git push -u origin main
 
 ## 拿 APK
 
-推送成功后：
+推送成功后（约 5–8 分钟），编译产物会**自动发布到 Releases**。
 
-1. 打开仓库页面 → **Actions** 标签
-2. 看到 `Build APK` 工作流在跑（约 3–6 分钟）
-3. 跑完后点进那次运行，页面底部 **Artifacts** 里有 `literpan-debug-apk`
-4. 下载解压，得到 `app-debug.apk`，传到手机安装
+### 方式一：Releases（推荐）
+
+打开 **https://github.com/luchen022/litepan-android/releases/latest**
+
+页面底部 Assets 里有一个 `.apk` 文件，形如：
+
+```
+literpan-v1.0.0-b10-907b0bf.apk
+```
+
+点一下直接下载，传到手机安装即可。不需要解压。
+
+### 方式二：Actions
+
+仓库 → **Actions** 标签 → 点进最新那次运行 → 页面底部 **Artifacts**
+→ 下载 `literpan-apk-b<N>` → 解压得到 APK。
+
+两份内容一样，Releases 更方便。
+
+## 版本命名规则
+
+文件名 = `literpan-v<版本号>-b<构建号>-<提交SHA前7位>.apk`
+
+| 部分 | 含义 |
+|---|---|
+| `v1.0.0` | `versionName`，商用版本号 |
+| `b10` | 第 10 次构建，每次推送递增 |
+| `907b0bf` | 该次构建对应的提交 |
+
+**同一版本号下每次编译都会新增一个 APK**，不会覆盖旧的，方便回退到任意一版。
+
+## 覆盖升级
+
+签名已固定，新 APK 可直接覆盖安装，无需卸载。
+
+首次从旧版（临时签名）迁移时需卸载一次，之后都能直接升级。
+每次发布前记得把 `versionCode` 加 1，见 [docs/SIGNING.md](docs/SIGNING.md)。
 
 ## 编译失败怎么办
 

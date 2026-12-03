@@ -23,7 +23,12 @@ git remote add origin https://github.com/你的用户名/literpan-android.git
 git push -u origin main
 ```
 
-推送后在仓库 Actions 页下载 `literpan-debug-apk` 即可。
+推送后自动发布到 **Releases** 页，直接下载 APK 安装：
+
+**https://github.com/luchen022/litepan-android/releases/latest**
+
+每次编译生成一个新 APK（文件名含构建号与提交 SHA），历史版本都保留在 Release 里。
+签名固定（证书 SHA-256 `d4759ffa...601`），可直接覆盖升级。
 
 也可以用 Android Studio 打开本目录直接跑，但需要本机装 JDK 17 与 Android SDK 35。
 
