@@ -122,12 +122,16 @@ class Pan115Api(
     }
 
     suspend fun moveFiles(fileIds: List<String>, toCid: String) {
-        val form = idsForm("file_ids", fileIds).newBuilder().add("to_cid", toCid).build()
+        val form = FormBody.Builder()
+            .add("file_ids", fileIds.joinToString(","))
+            .add("to_cid", toCid)
+            .build()
         request("POST", Pan115Protocol.PATH_MOVE, null, form)
     }
 
     suspend fun copyFiles(fileIds: List<String>, pid: String) {
-        val form = idsForm("file_id", fileIds).newBuilder()
+        val form = FormBody.Builder()
+            .add("file_id", fileIds.joinToString(","))
             .add("pid", pid)
             .add("nodupli", "0")
             .build()

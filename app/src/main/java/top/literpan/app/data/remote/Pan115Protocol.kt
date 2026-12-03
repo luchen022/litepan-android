@@ -35,9 +35,9 @@ object Pan115Protocol {
     /** 换链重试上限（playback/streamer.go:35 的 refreshLeft = 2） */
     const val MAX_LINK_REFRESH = 2
 
-    /** 错误码 */
-    const val CODE_RATE_LIMITED = 406
-    const val CODE_NOT_FOUND = 430004
+    /** 错误码（115 返回的 code 是 Long，这里也用 Long 避免比较时类型不匹配） */
+    const val CODE_RATE_LIMITED: Long = 406L
+    const val CODE_NOT_FOUND: Long = 430004L
 
     /** 刷新令牌：致命错误码，需重新授权（auth.go:13-18） */
     val REFRESH_FATAL_CODES = setOf(40140115L, 40140116L, 40140119L, 40140120L)
