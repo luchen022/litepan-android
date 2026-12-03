@@ -144,6 +144,8 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    // JVM 单测里 XmlPullParserFactory 需要具体实现，Android 运行时自带
+    testImplementation(libs.kxml2)
 }
 
 // Room 导出 schema，便于核对迁移是否正确

@@ -1,8 +1,7 @@
 package top.literpan.app.domain
 
-import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
-import org.xmlpull.v1.XmlPullParserException
+import org.xmlpull.v1.XmlPullParserFactory
 import java.io.StringReader
 
 /**
@@ -29,9 +28,12 @@ object NfoParser {
         val cleaned = text.removePrefix("\uFEFF").trim()
         if (cleaned.isEmpty()) throw NfoParseException("NFO 内容为空")
 
-        val parser = Xml.newPullParser()
-        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-        parser.setInput(StringReader(text))
+        // 用 JDK 的 XmlPullParserFactory，而不是 android.util.Xml ——
+        // 后者在 JVM 单元测试里是空实现（Stub!），无法测试
+        val parser = XmlPullParserFactory.newInstance()
+            .apply { isNamespaceAware = false }
+            .newPullParser()
+        parser.setInput(StringReader(cleaned))
 
         var root: String? = null
         var title = ""
