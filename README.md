@@ -4,8 +4,13 @@
 
 ## 当前状态
 
-代码骨架已完成，**尚未在本机编译验证**（开发环境无 JDK 与 Android SDK）。
-请用 Android Studio 或 GitHub Actions 构建。
+**已通过 GitHub Actions 编译，debug APK 产出成功（22 MB）。**
+
+| 项 | 结果 |
+|---|---|
+| 编译 | 成功（`assembleDebug`） |
+| 产物 | `literpan-debug-apk` Artifact |
+| 运行验证 | 未做（需真机安装测试） |
 
 ## 构建（推荐用 GitHub Actions，本机不用装任何东西）
 
