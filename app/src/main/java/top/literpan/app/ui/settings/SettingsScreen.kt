@@ -34,6 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -311,7 +313,6 @@ fun SettingsScreen(
     }
 }
 
-@Composable
 /** 请求间隔选择。间隔越小越快，但更容易被 115 风控限流。 */
 @Composable
 private fun RequestIntervalDialog(
