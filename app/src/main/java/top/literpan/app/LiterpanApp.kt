@@ -13,6 +13,8 @@ import top.literpan.app.data.local.CredentialStore
 import top.literpan.app.data.player.PlaybackController
 import top.literpan.app.data.remote.OAuthClient
 import top.literpan.app.data.settings.SettingsStore
+import top.literpan.app.data.task.LibraryTaskService
+import top.literpan.app.data.task.TaskManager
 
 class LiterpanApp : Application() {
 
@@ -29,6 +31,8 @@ class LiterpanApp : Application() {
 
 /** 手写依赖容器，避免引入额外的 DI 框架。 */
 class AppContainer(app: Application) {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     val database: AppDatabase = AppDatabase.get(app)
     val credentialStore: CredentialStore = CredentialStore(app)
     val settingsStore: SettingsStore = SettingsStore(app)
@@ -44,7 +48,15 @@ class AppContainer(app: Application) {
     val libraryRepository: LibraryRepository = LibraryRepository(app, database, accountRepository)
     val playbackController: PlaybackController = PlaybackController(accountRepository, libraryRepository)
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** 全局后台任务：排队执行、有进度、可取消 */
+    val taskManager: TaskManager = TaskManager(appScope)
+
+    val libraryTaskService: LibraryTaskService = LibraryTaskService(
+        tasks = taskManager,
+        dirRepo = directoryRepository,
+        libraryRepo = libraryRepository,
+        accounts = accountRepository,
+    )
 
     fun repairEmptyDirsOnStart() {
         appScope.launch {

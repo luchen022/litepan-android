@@ -129,7 +129,6 @@ fun AddVideoSheet(vm: LibraryViewModel, onDismiss: () -> Unit) {
     val stack by vm.pathStack.collectAsStateWithLifecycle()
     val mode by vm.addMode.collectAsStateWithLifecycle()
     val preview by vm.scanResult.collectAsStateWithLifecycle()
-    val progress by vm.scanProgress.collectAsStateWithLifecycle()
     val includeSub by vm.includeSubDirs.collectAsStateWithLifecycle()
     val fetchArt by vm.fetchArtifacts.collectAsStateWithLifecycle()
 
@@ -224,20 +223,17 @@ fun AddVideoSheet(vm: LibraryViewModel, onDismiss: () -> Unit) {
                 }
             }
 
-            if (progress != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp))
-                    Text(progress!!, style = MaterialTheme.typography.bodySmall)
-                }
+            // 扫描/入库进度由底部任务栏统一展示，面板这里只给一行提示
+            if (busy) {
+                Text(
+                    "任务已在后台执行，进度见底部任务栏",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
             }
 
-            if (busy && preview == null && progress == null) {
+            if (busy && preview == null) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -327,7 +323,6 @@ private fun ScanResultView(
     busy: Boolean,
 ) {
     var filter by remember { mutableStateOf("") }
-    val importProgress by vm.importProgress.collectAsStateWithLifecycle()
 
     Text(
         "扫描「${preview.dirName}」",
@@ -356,24 +351,6 @@ private fun ScanResultView(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.error,
         )
-    }
-
-    if (importProgress != null) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            CircularProgressIndicator(modifier = Modifier.size(16.dp))
-            Text(
-                importProgress!!,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
     }
 
     Row(

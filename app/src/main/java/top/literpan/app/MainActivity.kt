@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -29,6 +30,7 @@ import top.literpan.app.ui.files.FileScreen
 import top.literpan.app.ui.library.LibraryScreen
 import top.literpan.app.ui.player.PlayerScreen
 import top.literpan.app.ui.settings.SettingsScreen
+import top.literpan.app.ui.task.TaskBar
 import top.literpan.app.ui.theme.LiterpanTheme
 
 class MainActivity : ComponentActivity() {
@@ -90,7 +92,10 @@ private fun AppRoot(container: AppContainer) {
 
     Scaffold(
         bottomBar = {
-            NavigationBar {
+            Column {
+                // 任务栏：有后台任务时出现在导航栏上方
+                TaskBar(manager = container.taskManager)
+                NavigationBar {
                 tabs.forEach { tab ->
                     NavigationBarItem(
                         selected = currentTab == tab,
@@ -106,7 +111,8 @@ private fun AppRoot(container: AppContainer) {
                             )
                         },
                         label = { Text(tab.label, fontSize = 12.sp) },
-                    )
+                        )
+                    }
                 }
             }
         }

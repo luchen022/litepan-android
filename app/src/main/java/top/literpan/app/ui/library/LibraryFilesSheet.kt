@@ -51,7 +51,7 @@ fun LibraryFilesSheet(vm: LibraryViewModel, onDismiss: () -> Unit) {
     val stack by vm.managerStack.collectAsStateWithLifecycle()
     val items by vm.managerItems.collectAsStateWithLifecycle()
     val busy by vm.managerBusy.collectAsStateWithLifecycle()
-    val refreshing by vm.refreshingDirs.collectAsStateWithLifecycle()
+    // 刷新状态改由底部任务栏统一展示，这里不再显示单行菊花
     val notice by vm.managerNotice.collectAsStateWithLifecycle()
     val stats by vm.managerStats.collectAsStateWithLifecycle()
     val forceScrape by vm.forceScrape.collectAsStateWithLifecycle()
@@ -140,7 +140,7 @@ fun LibraryFilesSheet(vm: LibraryViewModel, onDismiss: () -> Unit) {
 
             LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
                 items(items, key = { it.itemId }) { item ->
-                    val isRefreshing = item.itemId in refreshing
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -193,24 +193,15 @@ fun LibraryFilesSheet(vm: LibraryViewModel, onDismiss: () -> Unit) {
 
                         // 只对文件夹给刷新按钮：刷文件没有意义，刷目录才会更新目录缓存
                         if (item.isDir) {
-                            if (isRefreshing) {
-                                Box(
-                                    modifier = Modifier.size(48.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp))
-                                }
-                            } else {
-                                IconButton(
-                                    onClick = { vm.refreshDir(item.itemId, item.name) },
-                                    enabled = !busy,
-                                ) {
-                                    Icon(
-                                        Icons.Default.Refresh,
-                                        contentDescription = "刷新此目录",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
+                            IconButton(
+                                onClick = { vm.refreshDir(item.itemId, item.name) },
+                                enabled = !busy,
+                            ) {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = "刷新此目录",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
                             }
                         }
                     }

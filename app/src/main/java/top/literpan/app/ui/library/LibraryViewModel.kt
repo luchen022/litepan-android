@@ -15,14 +15,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import top.literpan.app.AppContainer
-import top.literpan.app.data.AddResult
 import top.literpan.app.data.ArtifactSet
 import top.literpan.app.data.InboundFile
 import top.literpan.app.data.local.AccountEntity
 import top.literpan.app.data.local.LibraryEntity
+import top.literpan.app.data.task.TaskKind
+import top.literpan.app.data.task.buildInboundFiles
 import top.literpan.app.data.local.MediaEntryEntity
 import top.literpan.app.domain.MediaFormats
-import top.literpan.app.domain.MediaScanner
 import top.literpan.app.domain.ScanEntry
 
 /** 添加方式：逐个选文件，或选中文件夹递归扫描 */
@@ -34,6 +34,8 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     private val repo = container.libraryRepository
     private val accountRepo = container.accountRepository
     private val dirRepo = container.directoryRepository
+    private val taskService = container.libraryTaskService
+    private val taskManager = container.taskManager
 
     val libraries: StateFlow<List<LibraryEntity>> =
         repo.observeLibraries().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -85,8 +87,9 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     private val _scanResult = MutableStateFlow<ScanPreview?>(null)
     val scanResult: StateFlow<ScanPreview?> = _scanResult.asStateFlow()
 
-    private val _scanProgress = MutableStateFlow<String?>(null)
-    val scanProgress: StateFlow<String?> = _scanProgress.asStateFlow()
+    /** 当前扫描任务 id，用于取消 */
+    private val _scanTaskId = MutableStateFlow<String?>(null)
+    val scanTaskId: StateFlow<String?> = _scanTaskId.asStateFlow()
 
     private val _includeSubDirs = MutableStateFlow(true)
     val includeSubDirs: StateFlow<Boolean> = _includeSubDirs.asStateFlow()
@@ -95,9 +98,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     private val _fetchArtifacts = MutableStateFlow(true)
     val fetchArtifacts: StateFlow<Boolean> = _fetchArtifacts.asStateFlow()
 
-    /** 入库 / 抓取附件进度 */
-    private val _importProgress = MutableStateFlow<String?>(null)
-    val importProgress: StateFlow<String?> = _importProgress.asStateFlow()
+
 
     init {
         // 只收集一次 libraries：之前 libraries 属性（stateIn）和这里各收集一次，
@@ -200,15 +201,6 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         _fetchArtifacts.value = fetch
     }
 
-    /** 入库结果转成一句人话 */
-    private fun describeAdd(r: AddResult): String = buildString {
-        append("已入库 ${r.added} 个文件")
-        if (r.updated > 0) append("，更新 ${r.updated} 个已有条目的刮削")
-        if (r.artifactCount > 0) append("，共抓取 ${r.artifactCount} 个附件")
-        if (r.skipped > 0) append("，跳过 ${r.skipped} 个已存在")
-        if (r.errors.isNotEmpty()) append("；${r.errors.first()}")
-    }
-
     /** 切换模式：文件模式清掉扫描结果，文件夹模式清掉单选 */
     fun switchMode(mode: AddMode) {
         _addMode.value = mode
@@ -222,7 +214,6 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         _pathStack.value = emptyList()
         _pickedSelection.value = emptySet()
         _scanResult.value = null
-        _scanProgress.value = null
     }
 
     fun togglePick(itemId: String) {
@@ -233,64 +224,47 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     /** 文件夹模式下点目录：选中该目录并开始扫描 */
     fun selectFolderAndScan(dirId: String, dirName: String) {
         val lib = libraries.value.firstOrNull { it.id == _selectedLibraryId.value } ?: return
-        scanFolder(lib.accountId, dirId, dirName)
+        scanFolder(lib, dirId, dirName)
     }
 
     /** 扫描当前目录（文件夹模式下的"入库这个文件夹"） */
     fun scanCurrentFolder() {
         val lib = libraries.value.firstOrNull { it.id == _selectedLibraryId.value } ?: return
         val crumb = _pathStack.value.lastOrNull() ?: return
-        scanFolder(lib.accountId, crumb.dirId, crumb.name)
+        scanFolder(lib, crumb.dirId, crumb.name)
     }
 
-    private fun scanFolder(accountId: String, dirId: String, dirName: String) {
-        viewModelScope.launch {
-            _scanResult.value = null
-            _scanProgress.value = "准备扫描…"
-            runCatching {
-                // 走缓存优先：本地有干净缓存就直接读库，不请求 115。
-                // 递归扫描会产生大量请求，重复扫描同一目录时缓存能显著减少
-                // 节流等待（每请求 800ms）与被风控的概率。
-                // 用原子计数：lambda 内跨挂起点修改普通 var 会被 Kotlin 拒绝
-                val cacheHits = java.util.concurrent.atomic.AtomicInteger(0)
-                val networkHits = java.util.concurrent.atomic.AtomicInteger(0)
-                val scanner = MediaScanner(
-                    listDir = { id ->
-                        val dir = dirRepo.listDirCached(accountId, id)
-                        if (dir.fromCache) cacheHits.incrementAndGet() else networkHits.incrementAndGet()
-                        dir.entries
-                    }
-                )
-                val result = scanner.scan(
-                    rootId = dirId,
-                    rootName = dirName,
-                    includeSubDirs = _includeSubDirs.value,
-                    onProgress = { dirs, files ->
-                        _scanProgress.value =
-                            "已扫描 $dirs 个目录（缓存 ${cacheHits.get()} / 网络 ${networkHits.get()}），找到 $files 个视频…"
-                    },
-                )
+    /**
+     * 扫描文件夹 —— 交给全局任务队列，后台执行。
+     *
+     * 扫完通过 onScanned 回填确认页。任务在 TaskManager 里跑，
+     * 用户中途关掉面板、切 Tab 都不会中断。
+     */
+    private fun scanFolder(library: LibraryEntity, dirId: String, dirName: String) {
+        _scanResult.value = null
+        val taskId = taskService.startScan(
+            library = library,
+            dirId = dirId,
+            dirName = dirName,
+            includeSubDirs = _includeSubDirs.value,
+        ) { payload ->
+            viewModelScope.launch {
                 _scanResult.value = ScanPreview(
-                    dirName = dirName,
-                    dirId = dirId,
-                    files = result.files,
-                    skippedNonMedia = result.skippedNonMedia,
-                    skippedDirs = result.skippedDirs,
-                    truncated = result.truncated,
-                    selected = result.files.map { it.fileId }.toSet(),
-                    matchedArtifacts = result.matchedArtifacts,
-                    cacheHits = cacheHits.get(),
-                    networkHits = networkHits.get(),
+                    dirName = payload.dirName,
+                    dirId = payload.dirId,
+                    files = payload.files,
+                    skippedNonMedia = payload.skippedNonMedia,
+                    skippedDirs = payload.skippedDirs,
+                    truncated = payload.truncated,
+                    selected = payload.files.map { it.fileId }.toSet(),
+                    matchedArtifacts = payload.matchedArtifacts,
                 )
-                _scanProgress.value = null
-                if (result.files.isEmpty()) {
+                if (payload.files.isEmpty()) {
                     _message.value = "这个文件夹里没有找到视频文件"
                 }
-            }.onFailure {
-                _scanProgress.value = null
-                _message.value = "扫描失败：${it.message}"
             }
         }
+        _scanTaskId.value = taskId
     }
 
     /** 扫描结果里勾选/取消单个文件 */
@@ -346,94 +320,56 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             _message.value = "请先选择视频文件"
             return
         }
-        viewModelScope.launch {
-            _pickerBusy.value = true
-            runCatching {
-                val files = _pickerItems.value
-                    .filter { it.itemId in selected && it.isMedia }
-                    .map {
-                        InboundFile(
-                            fileId = it.itemId,
-                            parentId = it.parentId,
-                            name = it.name,
-                            size = it.size,
-                            path = it.name,
-                            pickCode = it.pickCode.orEmpty(),
-                        )
-                    }
-                if (files.isEmpty()) {
-                    _message.value = "选中的项目里没有可入库的视频"
-                } else {
-                    val result = repo.addFiles(
-                        libraryId = lib.id,
-                        accountId = lib.accountId,
-                        files = files,
-                        withArtifacts = _fetchArtifacts.value,
-                        onProgress = { done, total, current ->
-                            _importProgress.value = if (total > 0) {
-                                "入库 $done/$total" + if (current.isNotBlank()) "：$current" else ""
-                            } else null
-                        },
-                    )
-                    _message.value = describeAdd(result)
-                    _importProgress.value = null
-                }
-                _pickerOpen.value = false
-            }.onFailure { _message.value = "入库失败：${it.message}" }
-            _pickerBusy.value = false
+        val files = _pickerItems.value
+            .filter { it.itemId in selected && it.isMedia }
+                .map {
+                InboundFile(
+                    fileId = it.itemId,
+                    parentId = it.parentId,
+                    name = it.name,
+                    size = it.size,
+                    path = it.name,
+                    pickCode = it.pickCode.orEmpty(),
+                )
+            }
+        if (files.isEmpty()) {
+            _message.value = "选中的项目里没有可入库的视频"
+            return
         }
+        taskService.startImport(
+            library = lib,
+            files = files,
+            withArtifacts = _fetchArtifacts.value,
+        ) { summary ->
+            viewModelScope.launch { _message.value = summary }
+        }
+        // 面板立即关闭，进度交给底部任务栏
+        _pickerOpen.value = false
     }
 
-    /** 文件夹模式：入库扫描结果中仍被勾选的文件 */
+    /** 文件夹模式：入库扫描结果中仍被勾选的文件 —— 走后台任务 */
     fun confirmScanAdd() {
         val lib = libraries.value.firstOrNull { it.id == _selectedLibraryId.value } ?: return
         val preview = _scanResult.value ?: return
-        val selected = preview.selected
-        if (selected.isEmpty()) {
+        if (preview.selected.isEmpty()) {
             _message.value = "请至少勾选一个文件"
             return
         }
-        viewModelScope.launch {
-            _pickerBusy.value = true
-            runCatching {
-                val files = preview.files
-                    .filter { it.fileId in selected }
-                    .map {
-                        InboundFile(
-                            fileId = it.fileId,
-                            parentId = it.parentId,
-                            name = it.name,
-                            size = it.size,
-                            // 保留层级：文件夹入库的路径信息
-                            path = it.relativePath,
-                            pickCode = it.pickCode,
-                            // 同目录配对到的 nfo / poster / fanart / thumb
-                            artifacts = ArtifactSet(
-                                nfo = it.nfo,
-                                poster = it.poster,
-                                fanart = it.fanart,
-                                thumb = it.thumb,
-                            ),
-                        )
-                    }
-                val result = repo.addFiles(
-                    libraryId = lib.id,
-                    accountId = lib.accountId,
-                    files = files,
-                    withArtifacts = _fetchArtifacts.value,
-                    onProgress = { done, total, current ->
-                        _importProgress.value = if (total > 0) {
-                            "入库 $done/$total" + if (current.isNotBlank()) "：$current" else ""
-                        } else null
-                    },
-                )
-                _message.value = describeAdd(result)
-                _importProgress.value = null
+
+        val files = buildInboundFiles(preview.files, preview.selected)
+        taskService.startImport(
+            library = lib,
+            files = files,
+            withArtifacts = _fetchArtifacts.value,
+        ) { summary ->
+            viewModelScope.launch {
+                _message.value = summary
                 _scanResult.value = null
-                _pickerOpen.value = false
-            }.onFailure { _message.value = "入库失败：${it.message}" }
-            _pickerBusy.value = false
+            }
         }
+        // 立刻关闭面板，任务在后台继续，底部任务栏可见
+        _scanResult.value = null
+        _pickerOpen.value = false
     }
 
     // ---------------------------------------------------------- 库文件管理
@@ -452,9 +388,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     private val _managerBusy = MutableStateFlow(false)
     val managerBusy: StateFlow<Boolean> = _managerBusy.asStateFlow()
 
-    /** 正在刷新的目录 id 集合，用于给单行转菊花 */
-    private val _refreshingDirs = MutableStateFlow<Set<String>>(emptySet())
-    val refreshingDirs: StateFlow<Set<String>> = _refreshingDirs.asStateFlow()
+
 
     /** 强制重新下载刮削附件（忽略 fileId 是否变化） */
     private val _forceScrape = MutableStateFlow(false)
@@ -482,7 +416,6 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         _managerOpen.value = false
         _managerItems.value = emptyList()
         _managerStack.value = emptyList()
-        _refreshingDirs.value = emptySet()
         _managerNotice.value = null
     }
 
@@ -530,39 +463,31 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     fun refreshDir(dirId: String, dirName: String) {
         val lib = libraries.value.firstOrNull { it.id == _selectedLibraryId.value } ?: return
+        _managerNotice.value = null
+        val taskId = taskService.startRefreshDir(
+            library = lib,
+            dirId = dirId,
+            dirName = dirName,
+            forceScrape = _forceScrape.value,
+        )
+        observeRefreshTask(taskId, lib, dirId)
+    }
+
+    /**
+     * 监听单个刷新任务结束，回填提示并重新读列表。
+     * 用任务 id 精确匹配，避免按标题匹配在重名目录上误判。
+     */
+    private fun observeRefreshTask(taskId: String, library: LibraryEntity, dirId: String) {
         viewModelScope.launch {
-            _refreshingDirs.value = _refreshingDirs.value + dirId
-            _managerNotice.value = null
-            runCatching {
-                // 1) 强制刷新目录缓存（绕过缓存，直接请求 115）
-                val result = dirRepo.refreshDir(lib.accountId, dirId)
+            taskManager.tasks.collect { list ->
+                val task = list.firstOrNull { it.id == taskId } ?: return@collect
+                if (!task.isFinished) return@collect
+                _managerNotice.value = task.error?.let { "刷新失败：$it" } ?: task.result
                 if (_managerStack.value.lastOrNull()?.dirId == dirId) {
-                    _managerItems.value = result.entries.map { ManagerItem.from(it) }
+                    loadManagerDir(library.accountId, dirId, forceRefresh = false)
                 }
-
-                // 2) 同步该目录下**已入库**视频的刮削附件。
-                // 之前只刷目录缓存，已有条目的 nfo/海报永远不会更新。
-                _managerNotice.value = "正在同步「$dirName」的刮削信息…"
-                val sync = repo.syncArtifactsForDir(
-                    libraryId = lib.id,
-                    accountId = lib.accountId,
-                    dirId = dirId,
-                    dirEntries = result.entries,
-                    force = _forceScrape.value,
-                )
-
-                _managerNotice.value = buildString {
-                    append("「$dirName」刷新完成")
-                    append("，目录 ${result.entries.size} 项")
-                    if (result.changed) append("（有变化）")
-                    append("；已入库 ${sync.checkedEntries} 个视频，更新刮削 ${sync.updatedEntries} 个")
-                    sync.errors.firstOrNull()?.let { append("；$it") }
-                }
-                refreshManagerStats(lib.id)
-            }.onFailure {
-                _managerNotice.value = "「$dirName」刷新失败：${it.message}"
+                refreshManagerStats(library.id)
             }
-            _refreshingDirs.value = _refreshingDirs.value - dirId
         }
     }
 
@@ -572,58 +497,18 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         refreshDir(crumb.dirId, crumb.name)
     }
 
-    /** 递归刷新当前目录下的所有子目录 */
+    /** 递归刷新当前目录下的所有子目录 —— 后台任务 */
     fun refreshCurrentDirRecursive() {
         val lib = libraries.value.firstOrNull { it.id == _selectedLibraryId.value } ?: return
         val crumb = _managerStack.value.lastOrNull() ?: return
-        viewModelScope.launch {
-            _managerBusy.value = true
-            val done = java.util.concurrent.atomic.AtomicInteger(0)
-            var failed = 0
-            runCatching {
-                // 先收集所有子目录
-                val pending = ArrayDeque<String>()
-                pending.add(crumb.dirId)
-                val visited = mutableSetOf<String>()
-                var guard = 0
-
-                var synced = 0
-                while (pending.isNotEmpty() && guard < 300) {
-                    val id = pending.removeFirst()
-                    if (!visited.add(id)) continue
-                    guard++
-                    _managerNotice.value =
-                        "正在刷新 ${done.get()} 个目录，已更新刮削 $synced 个条目…"
-                    val result = runCatching { dirRepo.refreshDir(lib.accountId, id) }
-                    result.onSuccess { r ->
-                        done.incrementAndGet()
-                        r.entries.filter { it.isDir }.forEach { pending.add(it.id) }
-                        // 递归刷新同样要同步每个目录里已入库视频的刮削
-                        runCatching {
-                            val sync = repo.syncArtifactsForDir(
-                                libraryId = lib.id,
-                                accountId = lib.accountId,
-                                dirId = id,
-                                dirEntries = r.entries,
-                                force = _forceScrape.value,
-                            )
-                            synced += sync.updatedEntries
-                        }
-                    }.onFailure { failed++ }
-                }
-                _managerNotice.value = buildString {
-                    append("递归刷新完成，共 ${done.get()} 个目录")
-                    append("，更新刮削 $synced 个条目")
-                    if (failed > 0) append("，失败 $failed 个")
-                }
-                val dir = dirRepo.listDirCached(lib.accountId, crumb.dirId)
-                _managerItems.value = dir.entries.map { ManagerItem.from(it) }
-                refreshManagerStats(lib.id)
-            }.onFailure {
-                _managerNotice.value = "递归刷新失败：${it.message}"
-            }
-            _managerBusy.value = false
-        }
+        _managerNotice.value = null
+        val taskId = taskService.startRefreshRecursive(
+            library = lib,
+            rootId = crumb.dirId,
+            rootName = crumb.name,
+            forceScrape = _forceScrape.value,
+        )
+        observeRefreshTask(taskId, lib, crumb.dirId)
     }
 
     /** 统计库里已入库的条目数，以及当前目录的网盘项目数 */
