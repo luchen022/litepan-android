@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -110,6 +111,12 @@ private fun TaskRow(
                 modifier = Modifier.size(18.dp),
                 strokeWidth = 2.dp,
             )
+            TaskStatus.PAUSED -> Icon(
+                Icons.Default.Pause,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             TaskStatus.SUCCESS -> Icon(
                 Icons.Default.CheckCircle,
                 contentDescription = null,
@@ -141,6 +148,7 @@ private fun TaskRow(
             val line = when (task.status) {
                 TaskStatus.QUEUED -> "排队中…"
                 TaskStatus.RUNNING -> task.detail.ifBlank { "处理中…" }
+                TaskStatus.PAUSED -> "已暂停"
                 TaskStatus.SUCCESS -> task.result.ifBlank { "已完成" }
                 TaskStatus.FAILED -> task.error ?: "失败"
                 TaskStatus.CANCELLED -> "已取消"

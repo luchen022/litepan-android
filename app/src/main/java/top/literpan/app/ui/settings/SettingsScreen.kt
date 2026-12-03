@@ -361,6 +361,7 @@ private fun RequestIntervalDialog(
     )
 }
 
+@Composable
 private fun SectionHeader(text: String) {
     Text(
         text,
