@@ -11,6 +11,7 @@
 | 编译 | 成功（`assembleDebug`） |
 | 产物 | `literpan-debug-apk` Artifact |
 | 运行验证 | 未做（需真机安装测试） |
+| 覆盖升级 | 已支持（固定签名库，配置 Secrets 后生效，见 [docs/SIGNING.md](docs/SIGNING.md)） |
 
 ## 构建（推荐用 GitHub Actions，本机不用装任何东西）
 
