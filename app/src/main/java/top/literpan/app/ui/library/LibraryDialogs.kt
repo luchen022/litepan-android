@@ -122,6 +122,8 @@ fun AddVideoSheet(vm: LibraryViewModel, onDismiss: () -> Unit) {
     val preview by vm.scanResult.collectAsStateWithLifecycle()
     val progress by vm.scanProgress.collectAsStateWithLifecycle()
     val includeSub by vm.includeSubDirs.collectAsStateWithLifecycle()
+    val fetchArt by vm.fetchArtifacts.collectAsStateWithLifecycle()
+    val importProgress by vm.importProgress.collectAsStateWithLifecycle()
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -149,10 +151,34 @@ fun AddVideoSheet(vm: LibraryViewModel, onDismiss: () -> Unit) {
             }
 
             if (mode == AddMode.FOLDER) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = includeSub, onCheckedChange = { vm.setIncludeSubDirs(it) })
-                    Text("包含子目录", style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Checkbox(
+                            checked = includeSub,
+                            onCheckedChange = { vm.setIncludeSubDirs(it) },
+                        )
+                        Text("包含子目录", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = fetchArt,
+                            onCheckedChange = { vm.setFetchArtifacts(it) },
+                        )
+                        Text("抓取刮削信息", style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
+                Text(
+                    "从同目录读取 <视频名>.nfo 与 poster.jpg / fanart.jpg / thumb.jpg",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 4.dp),
+                )
             }
 
             Row(
@@ -305,6 +331,7 @@ private fun ScanResultView(
             append("找到 ${preview.files.size} 个视频")
             if (preview.skippedNonMedia > 0) append("，跳过 ${preview.skippedNonMedia} 个非媒体文件")
             if (preview.skippedDirs > 0) append("，跳过 ${preview.skippedDirs} 个目录")
+            if (preview.matchedArtifacts > 0) append("，配对 ${preview.matchedArtifacts} 个刮削附件")
             append("，已选 ${preview.selected.size} 个")
         },
         style = MaterialTheme.typography.labelSmall,
@@ -317,6 +344,24 @@ private fun ScanResultView(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.error,
         )
+    }
+
+    if (importProgress != null) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp))
+            Text(
+                importProgress!!,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 
     Row(

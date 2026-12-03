@@ -97,6 +97,10 @@ data class MediaEntryEntity(
     val metaState: String = META_NONE,
     val nfoLocalPath: String? = null,
     val posterLocalPath: String? = null,
+    /** 背景图（fanart.jpg），详情页/大图展示用 */
+    val fanartLocalPath: String? = null,
+    /** 缩略图（thumb.jpg），列表小图用 */
+    val thumbLocalPath: String? = null,
     val title: String = "",
     val year: Int? = null,
     val plot: String = "",

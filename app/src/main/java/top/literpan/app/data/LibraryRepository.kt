@@ -15,7 +15,9 @@ import top.literpan.app.data.local.MediaEntryEntity.Companion.MEDIA_UNKNOWN
 import top.literpan.app.domain.MediaFormats
 import top.literpan.app.domain.NfoData
 import top.literpan.app.domain.NfoParser
+import top.literpan.app.domain.ScannedArtifact
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 
 /**
@@ -60,15 +62,35 @@ class LibraryRepository(
         runCatching { File(root, libraryId).deleteRecursively() }
     }
 
-    /** 入库：只选网盘文件，不配 NFO。已存在的不重复添加。 */
+    /**
+     * 入库。已存在的不重复添加。
+     *
+     * 若 InboundFile 带刮削附件（同目录的 nfo / 海报），入库后立即抓取。
+     * 抓取失败不回滚入库 —— 视频本身可用，元数据稍后能补。
+     *
+     * @param withArtifacts 是否抓取附件
+     * @param onProgress 进度回调（已完成 / 总数，当前文件名）
+     */
     suspend fun addFiles(
         libraryId: String,
         accountId: String,
         files: List<InboundFile>,
-    ): Int = withContext(Dispatchers.IO) {
+        withArtifacts: Boolean = true,
+        onProgress: (done: Int, total: Int, current: String) -> Unit = { _, _, _ -> },
+    ): AddResult = withContext(Dispatchers.IO) {
         var added = 0
-        files.forEach { f ->
-            if (db.libraryDao().findEntry(libraryId, f.fileId) != null) return@forEach
+        var skipped = 0
+        var artifactFiles = 0
+        val errors = mutableListOf<String>()
+
+        files.forEachIndexed { index, f ->
+            onProgress(index, files.size, f.name)
+
+            if (db.libraryDao().findEntry(libraryId, f.fileId) != null) {
+                skipped++
+                return@forEachIndexed
+            }
+
             val entryId = UUID.randomUUID().toString()
             entryDir(libraryId, entryId).mkdirs()
             db.libraryDao().upsertEntry(
@@ -89,8 +111,21 @@ class LibraryRepository(
                 )
             )
             added++
+
+            if (withArtifacts && !f.artifacts.isEmpty) {
+                val result = runCatching { fetchArtifacts(entryId, f.artifacts) }
+                    .getOrElse { FetchResult(0, listOf(it.message.orEmpty())) }
+                artifactFiles += result.successCount
+                result.errors.take(2).forEach { errors += "${f.name}: $it" }
+            }
         }
-        added
+        onProgress(files.size, files.size, "")
+        AddResult(
+            added = added,
+            skipped = skipped,
+            artifactCount = artifactFiles,
+            errors = errors,
+        )
     }
 
     suspend fun entry(entryId: String): MediaEntryEntity? = db.libraryDao().getEntry(entryId)
@@ -155,6 +190,113 @@ class LibraryRepository(
         runCatching { entryDir(entry.libraryId, entryId).deleteRecursively() }
     }
 
+    /**
+     * 从网盘原文件夹抓取刮削附件并存到本地。
+     *
+     * 支持的结构（用户已整理好的形态）：
+     * ```
+     * 文件夹/
+     *   视频.mkv
+     *   视频.mkv.nfo 或 视频.nfo
+     *   poster.jpg  fanart.jpg  thumb.jpg
+     * ```
+     *
+     * 每一项失败不影响其他项；返回实际成功的文件名列表。
+     */
+    suspend fun fetchArtifacts(entryId: String, artifacts: ArtifactSet): FetchResult =
+        withContext(Dispatchers.IO) {
+            val entry = db.libraryDao().getEntry(entryId)
+                ?: return@withContext FetchResult(0, listOf("条目不存在"))
+
+            val api = accounts.apiFor(entry.accountId)
+            val ua = accounts.currentUserAgent()
+            val dir = entryDir(entry.libraryId, entryId).apply { mkdirs() }
+            val fetched = mutableListOf<String>()
+            val errors = mutableListOf<String>()
+
+            var posterPath = entry.posterLocalPath
+            var fanartPath = entry.fanartLocalPath
+            var thumbPath = entry.thumbLocalPath
+            var nfoPath = entry.nfoLocalPath
+
+            // ---- NFO：下载后按同样链路解析
+            artifacts.nfo?.let { art ->
+                runCatching {
+                    val bytes = download(api, ua, art, entry.remoteFileName)
+                    val target = File(dir, "meta.nfo")
+                    target.writeBytes(bytes)
+                    val parsed = NfoParser.parse(target.readText(Charsets.UTF_8))
+                    applyNfo(entry, parsed)
+                    nfoPath = target.absolutePath
+                    fetched += art.name
+                }.onFailure { errors += "nfo: ${it.message}" }
+            }
+
+            // ---- 图片：直接落盘
+            suspend fun saveImage(art: ScannedArtifact?, fileName: String): String? {
+                if (art == null) return null
+                return runCatching {
+                    val bytes = download(api, ua, art, fileName)
+                    val target = File(dir, fileName)
+                    target.writeBytes(bytes)
+                    fetched += art.name
+                    target.absolutePath
+                }.getOrElse {
+                    errors += "${art.name}: ${it.message}"
+                    null
+                }
+            }
+
+            saveImage(artifacts.poster, "poster.jpg")?.let { posterPath = it }
+            saveImage(artifacts.fanart, "fanart.jpg")?.let { fanartPath = it }
+            saveImage(artifacts.thumb, "thumb.jpg")?.let { thumbPath = it }
+
+            // 兜底：没有 poster 但有 fanart 时，海报墙用 fanart 也能看
+            if (posterPath.isNullOrBlank() && !fanartPath.isNullOrBlank()) {
+                posterPath = fanartPath
+            }
+
+            db.libraryDao().upsertEntry(
+                entry.copy(
+                    nfoLocalPath = nfoPath,
+                    posterLocalPath = posterPath,
+                    fanartLocalPath = fanartPath,
+                    thumbLocalPath = thumbPath,
+                )
+            )
+            FetchResult(fetched.size, errors)
+        }
+
+    /** 取直链并下载到内存。附件都很小（图片/文本），直接读进 byte 数组。 */
+    private suspend fun download(
+        api: top.literpan.app.data.remote.Pan115Api,
+        ua: String,
+        art: ScannedArtifact,
+        fallbackName: String,
+    ): ByteArray {
+        val link = api.resolveDownloadUrl(art.pickCode, ua, fallbackName)
+        val req = okhttp3.Request.Builder()
+            .url(link.url)
+            .header("User-Agent", ua)
+            .header("Referer", "https://115.com/")
+            .header("Accept-Encoding", "identity")
+            .build()
+        attachmentClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} 下载 ${art.name} 失败")
+            val body = resp.body ?: throw IOException("${art.name} 响应为空")
+            val bytes = body.bytes()
+            if (bytes.isEmpty()) throw IOException("${art.name} 内容为空")
+            return bytes
+        }
+    }
+
+    private val attachmentClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+
     suspend fun markStale(entryId: String, stale: Boolean) {
         db.libraryDao().markStale(entryId, stale)
     }
@@ -206,4 +348,29 @@ data class InboundFile(
     val size: Long,
     val path: String,
     val pickCode: String,
+    /** 同目录刮削附件，入库后自动下载 */
+    val artifacts: ArtifactSet = ArtifactSet(),
+)
+
+/** 一个视频对应的刮削附件集合 */
+data class ArtifactSet(
+    val nfo: ScannedArtifact? = null,
+    val poster: ScannedArtifact? = null,
+    val fanart: ScannedArtifact? = null,
+    val thumb: ScannedArtifact? = null,
+) {
+    val isEmpty: Boolean
+        get() = nfo == null && poster == null && fanart == null && thumb == null
+}
+
+data class FetchResult(
+    val successCount: Int,
+    val errors: List<String>,
+)
+
+data class AddResult(
+    val added: Int,
+    val skipped: Int,
+    val artifactCount: Int,
+    val errors: List<String>,
 )

@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import top.literpan.app.AppContainer
+import top.literpan.app.data.AddResult
+import top.literpan.app.data.ArtifactSet
 import top.literpan.app.data.InboundFile
 import top.literpan.app.data.local.AccountEntity
 import top.literpan.app.data.local.LibraryEntity
@@ -74,6 +76,14 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     private val _includeSubDirs = MutableStateFlow(true)
     val includeSubDirs: StateFlow<Boolean> = _includeSubDirs.asStateFlow()
 
+    /** 是否连带抓取同目录的 nfo / poster / fanart / thumb */
+    private val _fetchArtifacts = MutableStateFlow(true)
+    val fetchArtifacts: StateFlow<Boolean> = _fetchArtifacts.asStateFlow()
+
+    /** 入库 / 抓取附件进度 */
+    private val _importProgress = MutableStateFlow<String?>(null)
+    val importProgress: StateFlow<String?> = _importProgress.asStateFlow()
+
     init {
         // 只收集一次 libraries：之前 libraries 属性（stateIn）和这里各收集一次，
         // Room 每次变更会触发两条独立查询链，白白消耗主线程
@@ -132,6 +142,18 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setIncludeSubDirs(include: Boolean) {
         _includeSubDirs.value = include
+    }
+
+    fun setFetchArtifacts(fetch: Boolean) {
+        _fetchArtifacts.value = fetch
+    }
+
+    /** 入库结果转成一句人话 */
+    private fun describeAdd(r: AddResult): String = buildString {
+        append("已入库 ${r.added} 个文件")
+        if (r.artifactCount > 0) append("，抓取 ${r.artifactCount} 个刮削附件")
+        if (r.skipped > 0) append("，跳过 ${r.skipped} 个已存在")
+        if (r.errors.isNotEmpty()) append("；${r.errors.first()}")
     }
 
     /** 切换模式：文件模式清掉扫描结果，文件夹模式清掉单选 */
@@ -195,6 +217,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                     skippedDirs = result.skippedDirs,
                     truncated = result.truncated,
                     selected = result.files.map { it.fileId }.toSet(),
+                    matchedArtifacts = result.matchedArtifacts,
                 )
                 _scanProgress.value = null
                 if (result.files.isEmpty()) {
@@ -274,8 +297,19 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                 if (files.isEmpty()) {
                     _message.value = "选中的项目里没有可入库的视频"
                 } else {
-                    val added = repo.addFiles(lib.id, lib.accountId, files)
-                    _message.value = if (added > 0) "已入库 $added 个文件" else "这些文件已在库中"
+                    val result = repo.addFiles(
+                        libraryId = lib.id,
+                        accountId = lib.accountId,
+                        files = files,
+                        withArtifacts = _fetchArtifacts.value,
+                        onProgress = { done, total, current ->
+                            _importProgress.value = if (total > 0) {
+                                "入库 $done/$total" + if (current.isNotBlank()) "：$current" else ""
+                            } else null
+                        },
+                    )
+                    _message.value = describeAdd(result)
+                    _importProgress.value = null
                 }
                 _pickerOpen.value = false
             }.onFailure { _message.value = "入库失败：${it.message}" }
@@ -306,14 +340,28 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                             // 保留层级：文件夹入库的路径信息
                             path = it.relativePath,
                             pickCode = it.pickCode,
+                            // 同目录配对到的 nfo / poster / fanart / thumb
+                            artifacts = ArtifactSet(
+                                nfo = it.nfo,
+                                poster = it.poster,
+                                fanart = it.fanart,
+                                thumb = it.thumb,
+                            ),
                         )
                     }
-                val added = repo.addFiles(lib.id, lib.accountId, files)
-                _message.value = if (added > 0) {
-                    "已入库 $added 个文件"
-                } else {
-                    "这些文件已在库中"
-                }
+                val result = repo.addFiles(
+                    libraryId = lib.id,
+                    accountId = lib.accountId,
+                    files = files,
+                    withArtifacts = _fetchArtifacts.value,
+                    onProgress = { done, total, current ->
+                        _importProgress.value = if (total > 0) {
+                            "入库 $done/$total" + if (current.isNotBlank()) "：$current" else ""
+                        } else null
+                    },
+                )
+                _message.value = describeAdd(result)
+                _importProgress.value = null
                 _scanResult.value = null
                 _pickerOpen.value = false
             }.onFailure { _message.value = "入库失败：${it.message}" }
@@ -392,6 +440,8 @@ data class ScanPreview(
     val skippedDirs: Int,
     val truncated: Boolean,
     val selected: Set<String>,
+    /** 配对到视频的附件总数，用于在确认页提示 */
+    val matchedArtifacts: Int = 0,
 )
 
 private fun Pan115FileEntry.toPickerItem(parentId: String): PickerItem? {
