@@ -65,22 +65,25 @@ jobs:
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
         run: |
           set +e
-          ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon 2>&1 | tee test.log
-          echo "exit=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon > test.log 2>&1
+          CODE=$?
+          echo "exit=$CODE" >> "$GITHUB_OUTPUT"
+          echo "test exit code: $CODE"
+          tail -n 40 test.log
           exit 0
 
       # 测试失败时把报告推到 test-reports 分支，便于本地排查
       - name: Publish test failures
-        if: steps.tests.outputs.exit != '0'
+        if: steps.tests.outputs.exit != '' && steps.tests.outputs.exit != '0'
         run: |
           {
             echo "# Unit test failures"
             echo ""
             echo '```'
-            grep -nE "^e: |FAILED|AssertionError|expected:|but was:|Caused by|Execution failed" test.log | head -n 120
+            grep -nE "^e: |FAILED|AssertionError|java.lang.AssertionError|expected:|but was:|Caused by|Execution failed|tests completed" test.log | head -n 80
             echo ""
-            echo "--- tail ---"
-            tail -n 60 test.log
+            echo "--- 最后 30 行 ---"
+            tail -n 30 test.log
             echo '```'
           } > test-failures.md
           git config user.name "ci-bot"
@@ -91,7 +94,7 @@ jobs:
           git push -f origin test-reports
 
       - name: Fail if tests failed
-        if: steps.tests.outputs.exit != '0'
+        if: steps.tests.outputs.exit != '' && steps.tests.outputs.exit != '0'
         run: exit 1
 
       - name: Build debug APK
