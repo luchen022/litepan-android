@@ -157,6 +157,12 @@ class DirectoryRepository(
     suspend fun meta(accountId: String, parentId: String) =
         db.dirDao().getMeta(accountId, parentId)
 
+    /** 本地已知的全部目录 —— 用于重建目录树，不发网络请求 */
+    suspend fun allKnownDirs(accountId: String) = db.dirDao().allDirs(accountId)
+
+    /** 本地已知的全部文件 —— 用于统计每个目录有多少视频 */
+    suspend fun allKnownFiles(accountId: String) = db.dirDao().allFiles(accountId)
+
     /**
      * 加载目录。默认读数据库，不发请求。
      * 只有 forceRefresh=true（用户点刷新）或 meta 为 dirty / 不存在时才请求。

@@ -21,6 +21,7 @@ import top.literpan.app.data.local.AccountEntity
 import top.literpan.app.domain.SearchScope
 import kotlinx.coroutines.flow.flowOf
 import top.literpan.app.domain.FolderSelectionAggregator
+import top.literpan.app.domain.LocalTreeBuilder
 import top.literpan.app.domain.SortMode
 import top.literpan.app.domain.EntrySorter
 import top.literpan.app.data.local.EntryActorEntity
@@ -184,6 +185,12 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
      */
     private var scanAggregates: Map<String, FolderSelection> = emptyMap()
 
+    /**
+     * 从本地数据库重建出的目录树。
+     * 扫描结果到来前，父文件夹的汇总状态就靠它。
+     */
+    private var localTree: List<top.literpan.app.domain.ScannedDir> = emptyList()
+
     /** 每个网盘目录里**已入库**的媒体数量，来自数据库，key = parentId */
     private val _ingestedByParent = MutableStateFlow<Map<String, Int>>(emptyMap())
     val ingestedByParent: StateFlow<Map<String, Int>> = _ingestedByParent.asStateFlow()
@@ -313,7 +320,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         scanAggregates = emptyMap()
         _scanResult.value = null
         _pathStack.value = listOf(PickerCrumb(lib.remoteRootId, "根目录"))
-        loadIngestedCounts(lib.id)
+        rebuildLocalTree(lib)
         browse(lib.accountId, lib.remoteRootId)
     }
 
@@ -380,15 +387,20 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                 ingested = ingested[parentId] ?: 0,
                 // 进过这个目录（知道它的直接内容）就算已知
                 known = total > 0 || parentId in browsed,
+                hasUnknown = false,
             )
         }
-        // 已有扫描聚合结果的目录要保留聚合值 —— 那是**含子孙**的统计，
-        // 比这里只看直接文件的估算更准。覆盖掉会让父文件夹的圆点退回「只看本层」。
+        // 已有汇总结果（来自本地树或扫描）的目录：
+        // total / ingested 用汇总值 —— 那是含子孙的统计，比只看本层准确；
+        // selected 用当前勾选 —— 勾选状态是实时的，不能沿用旧值。
         val base = scanAggregates
         _folderStats.value = if (base.isEmpty()) {
             stats
         } else {
-            base + stats.filterKeys { it !in base }
+            base.mapValues { (id, old) ->
+                val fresh = stats[id]
+                if (fresh == null) old else old.copy(selected = fresh.selected)
+            } + stats.filterKeys { it !in base }
         }
     }
 
@@ -434,15 +446,47 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         _folderStats.value = scanAggregates
     }
 
-    /** 打开选择器时一次性拉取「每个目录已入库多少」，用于圆点显示 */
-    private fun loadIngestedCounts(libraryId: String) {
+    /**
+     * 从**本地缓存重建整棵目录树**，算出每个目录的入库状态。
+     *
+     * 关键：不需要扫描网盘。
+     * `dir_entries` 已经缓存了所有浏览过/扫描过的目录结构，
+     * `media_entries.remoteParentId` 记录了每个已入库视频的归属目录。
+     * 两者拼起来，父文件夹就能显示「子树里有多少视频、已入库多少」。
+     */
+    private fun rebuildLocalTree(lib: LibraryEntity) {
         viewModelScope.launch {
-            runCatching { repo.countMediaByParent(libraryId) }
-                .onSuccess {
-                    _ingestedByParent.value = it
-                    refreshFolderStats()
+            runCatching {
+                val dirs = dirRepo.allKnownDirs(lib.accountId)
+                val files = dirRepo.allKnownFiles(lib.accountId)
+                val ingested = repo.countMediaByParent(lib.id)
+                LocalTreeBuilder.build(
+                    rootId = lib.remoteRootId,
+                    dirs = dirs,
+                    files = files,
+                    ingestedByParent = ingested,
+                    isMedia = MediaFormats::isMedia,
+                ) to ingested
+            }.onSuccess { (result, ingested) ->
+                _ingestedByParent.value = ingested
+                localTree = result.dirs
+
+                // 圆点表达「已入库进度」：total 是子树视频总数，ingested 是已入库数。
+                // selected（本次勾选）单独维护，不影响入库进度判定。
+                val built = result.states.mapValues { (_, st) ->
+                    FolderSelection(
+                        total = st.total,
+                        selected = 0,          // 本地树不负责本次勾选
+                        ingested = st.ingested,
+                        known = st.known,
+                        hasUnknown = false,
+                    )
                 }
-                .onFailure { _ingestedByParent.value = emptyMap() }
+                scanAggregates = built
+                _folderStats.value = built
+            }.onFailure {
+                _ingestedByParent.value = emptyMap()
+            }
         }
     }
 
@@ -878,46 +922,49 @@ data class PickerItem(
 )
 
 /**
- * 文件夹的选择状态，用于右侧圆点的三态显示。
+ * 文件夹的入库状态 —— 驱动右侧圆点。
  *
- * total > 0 且 selected == total  -> 全选（实心）
- * selected > 0 但 < total          -> 部分选中（半满）
- * selected == 0 或 total == 0      -> 未选（空心）
+ * **语义核心：圆点表达「这个文件夹（含所有子目录）里的视频，已经入库了多少」。**
+ *
+ * - 已入库的算「满」，用户在添加页新勾选的也算「满」（勾了就是打算入库）
+ * - 只有真正没碰过的才是空心
+ *
+ * 为什么要把 ingested 和 selected 分开：
+ * 用户在同一棵树上反复操作，已经入库的不该被当成「没选」，
+ * 否则每次都显示空心，看不出哪些目录已经处理过了。
  */
 data class FolderSelection(
-    /** 本次浏览后已知的可入库视频数（没进过的目录为 0） */
+    /** 子树里已知的可入库视频总数 */
     val total: Int,
-    /** 本次勾选了多少 */
+    /** 本次在添加页勾选的数量 */
     val selected: Int,
-    /** 这个目录里**已经入库**的数量，来自数据库 */
-    val ingested: Int = 0,
-    /**
-     * 是否知道这个目录（子树）里有什么。
-     *
-     * false 表示**完全没扫描过** —— UI 上不能显示成「空」，
-     * 那是在骗用户。显示成空心但配文「点圆点扫描」。
-     */
-    val known: Boolean = false,
-    /** 子树里是否还有没扫描过的分支。有的话不能判定「全选」 */
+    /** 子树里**已经入库**的数量，来自数据库 */
+    val ingested: Int,
+    /** 这个目录（含子树）的内容是否已知 */
+    val known: Boolean,
+    /** 子树里是否还有没扫描过、无法统计的分支 */
     val hasUnknown: Boolean = false,
 ) {
-    /** 已知内容、无未知分支、且全部勾上了 */
-    val allSelected: Boolean
-        get() = known && !hasUnknown && total > 0 && selected >= total
-
-    /** 一个都没勾 */
-    val noneSelected: Boolean get() = selected == 0
-
     /**
-     * 圆点是否显示为「有内容」。
-     *
-     * 两种情况都算：本次勾了，或者库里本来就有已入库的条目。
-     * 之前只看 selected，导致入库过的文件夹仍显示空心 —— 用户指出这是错的。
+     * 有效覆盖数：已入库 + 本次勾选。
+     * 两者不重叠（已入库的不可能再被勾选入库），可以直接相加。
      */
-    val hasContent: Boolean get() = selected > 0 || ingested > 0
+    val covered: Int get() = ingested + selected
 
-    /** 完全空着：没勾、库里也没有 */
-    val isEmpty: Boolean get() = !hasContent
+    /** 全满：内容已知、无未知分支，且全部覆盖 */
+    val allFilled: Boolean
+        get() = known && !hasUnknown && total > 0 && covered >= total
+
+    /** 半满：覆盖了一部分，但没满 */
+    val partial: Boolean
+        get() = known && covered > 0 && covered < total
+
+    /** 已知且完全没覆盖 */
+    val empty: Boolean
+        get() = known && covered == 0
+
+    /** 有内容可显示（已入库或本次勾了） */
+    val hasContent: Boolean get() = covered > 0
 }
 
 /** 扫描确认页数据 */

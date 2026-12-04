@@ -6,103 +6,83 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 文件夹选择圆点的三态判定。
+ * 文件夹圆点状态 —— 语义是「已入库进度 + 本次勾选」。
  *
- * 这三态直接决定圆点画成实心 / 半满 / 空心，
- * 判定错了用户看到的勾选状态就是假的。
+ * 圆点表达的是「这个文件夹（含子目录）里的视频，已经覆盖了多少」。
+ * 已入库算覆盖，本次在添加页勾选的也算覆盖。
  */
 class FolderSelectionTest {
 
     @Test
-    fun `全部选中判定为全选`() {
-        val stat = FolderSelection(total = 5, selected = 5, known = true)
-        assertTrue(stat.allSelected)
-        assertFalse(stat.noneSelected)
+    fun `全部入库时显示满`() {
+        val s = FolderSelection(total = 10, selected = 0, ingested = 10, known = true)
+        assertTrue(s.allFilled)
+        assertFalse("满了就不再是半满", s.partial)
+        assertEquals(10, s.covered)
     }
 
     @Test
-    fun `一个都没选判定为未选`() {
-        val stat = FolderSelection(total = 5, selected = 0, known = true)
-        assertFalse(stat.allSelected)
-        assertTrue(stat.noneSelected)
+    fun `部分入库显示半满`() {
+        val s = FolderSelection(total = 10, selected = 0, ingested = 4, known = true)
+        assertFalse(s.allFilled)
+        assertTrue(s.partial)
     }
 
     @Test
-    fun `选了部分既不是全选也不是未选`() {
-        val stat = FolderSelection(total = 5, selected = 2, known = true)
-        assertFalse(stat.allSelected)
-        assertFalse(stat.noneSelected)
+    fun `一个都没入库且没勾选时为空`() {
+        val s = FolderSelection(total = 10, selected = 0, ingested = 0, known = true)
+        assertFalse(s.allFilled)
+        assertFalse(s.partial)
+        assertTrue(s.empty)
+        assertFalse(s.hasContent)
     }
 
     @Test
-    fun `空文件夹不算全选`() {
-        // total 为 0 时不能判为「全选」，否则空目录会显示实心圆
-        val empty = FolderSelection(total = 0, selected = 0, known = true)
-        assertFalse(empty.allSelected)
-        assertTrue(empty.noneSelected)
+    fun `已入库加上本次勾选合并计算`() {
+        // 已入库 3 + 本次勾 2 = 覆盖 5，总数 10 → 半满
+        val s = FolderSelection(total = 10, selected = 2, ingested = 3, known = true)
+        assertEquals(5, s.covered)
+        assertTrue(s.partial)
     }
 
     @Test
-    fun `选够了但总数未知时仍算全选`() {
-        val stat = FolderSelection(total = 3, selected = 3, known = true)
-        assertTrue(stat.allSelected)
+    fun `已入库加勾选够总数就是满`() {
+        val s = FolderSelection(total = 10, selected = 4, ingested = 6, known = true)
+        assertEquals(10, s.covered)
+        assertTrue(s.allFilled)
     }
 
     @Test
-    fun `选中数超过总数时仍算全选`() {
-        // 防御性：数据异常时不要让圆点落进「部分选中」的诡异状态
-        val stat = FolderSelection(total = 2, selected = 3, known = true)
-        assertTrue(stat.allSelected)
+    fun `未知目录不判定为满`() {
+        val s = FolderSelection(total = 5, selected = 0, ingested = 5, known = false)
+        assertFalse("没扫描过不能判满", s.allFilled)
     }
 
     @Test
-    fun `已入库但本次没勾，仍算有内容`() {
-        // 这是用户反馈的核心问题：入库过的文件夹不能显示成空心
-        val stat = FolderSelection(total = 0, selected = 0, ingested = 3, known = true)
-        assertTrue("已入库就该显示有内容", stat.hasContent)
-        assertFalse("但本次一个都没勾", stat.selected > 0)
-        assertFalse(stat.allSelected)
+    fun `存在未知分支时不判满`() {
+        // 已知部分全入库了，但还有没扫描的分支，可能还有漏的
+        val s = FolderSelection(total = 5, selected = 0, ingested = 5, known = true, hasUnknown = true)
+        assertFalse("有未知分支不能算满", s.allFilled)
     }
 
     @Test
-    fun `已入库且本次也勾了，算有内容`() {
-        val stat = FolderSelection(total = 5, selected = 2, ingested = 3, known = true)
-        assertTrue(stat.hasContent)
-        assertFalse(stat.allSelected)
+    fun `空目录不算满`() {
+        val s = FolderSelection(total = 0, selected = 0, ingested = 0, known = true)
+        assertFalse("没有视频就谈不上全满", s.allFilled)
+        assertTrue(s.empty)
     }
 
     @Test
-    fun `库里没有且本次没勾，才是空`() {
-        val stat = FolderSelection(total = 0, selected = 0, ingested = 0, known = true)
-        assertFalse(stat.hasContent)
-        assertTrue(stat.isEmpty)
+    fun `入库数超过总数仍判满`() {
+        // 数据异常兜底，不该让圆点落进诡异状态
+        val s = FolderSelection(total = 3, selected = 0, ingested = 5, known = true)
+        assertTrue(s.allFilled)
     }
 
     @Test
-    fun `已入库数量不影响全选判定`() {
-        // 全选只看本次勾选比例，跟库里已有多少无关
-        val full = FolderSelection(total = 4, selected = 4, ingested = 9, known = true)
-        assertTrue(full.allSelected)
-    }
-
-    @Test
-    fun `ingested 默认为 0 兼容旧调用`() {
-        val stat = FolderSelection(total = 2, selected = 1, known = true)
-        assertEquals(0, stat.ingested)
-        assertTrue(stat.hasContent)
-    }
-
-    @Test
-    fun `未知目录不算全选`() {
-        // 没扫描过的目录，即使 total/selected 有值也不能判为全选
-        val stat = FolderSelection(total = 5, selected = 5, known = false)
-        assertFalse("未知目录不能算全选", stat.allSelected)
-    }
-
-    @Test
-    fun `未知但库里有内容时仍有内容标记`() {
-        val stat = FolderSelection(total = 0, selected = 0, ingested = 3, known = false)
-        assertTrue(stat.hasContent)
-        assertFalse(stat.allSelected)
+    fun `只勾选未入库也算有内容`() {
+        val s = FolderSelection(total = 8, selected = 3, ingested = 0, known = true)
+        assertTrue(s.hasContent)
+        assertTrue(s.partial)
     }
 }

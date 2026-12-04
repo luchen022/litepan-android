@@ -1,0 +1,142 @@
+package top.literpan.app.domain
+
+import top.literpan.app.data.local.KnownDir
+
+/**
+ * 从**本地已缓存的数据**重建目录树，并算出每个目录的入库状态。
+ *
+ * 关键认知：不需要重新扫描网盘。
+ * - `dir_entries` 表缓存了所有浏览过/扫描过的目录与文件结构
+ * - `media_entries.remoteParentId` 记录了每个已入库视频属于哪个目录
+ *
+ * 两者拼起来，就能在**零网络请求**的情况下算出：
+ * 「A 文件夹下面整个子树的视频里，已经入库了多少、总共多少」。
+ *
+ * 这就是用户要的「本地的数据能重建树」。
+ */
+object LocalTreeBuilder {
+
+    /**
+     * 一个目录的入库状态。
+     *
+     * @param total 子树里已知的可入库视频总数
+     * @param ingested 子树里已入库的数量
+     * @param known 这个目录本身的内容是否已知（在 dir_entries 里有记录）
+     */
+    data class DirState(
+        val total: Int = 0,
+        val ingested: Int = 0,
+        val known: Boolean = false,
+    ) {
+        /** 全部入库 */
+        val fullyIngested: Boolean get() = known && total > 0 && ingested >= total
+
+        /** 部分入库 */
+        val partiallyIngested: Boolean get() = known && ingested > 0 && ingested < total
+
+        /** 一个都没入库 */
+        val noneIngested: Boolean get() = known && ingested == 0
+    }
+
+    /**
+     * 重建结果。
+     *
+     * @param states 目录 id -> 状态
+     * @param dirs 重建出的目录列表，可直接喂给 UI
+     */
+    data class Result(
+        val states: Map<String, DirState>,
+        val dirs: List<ScannedDir>,
+    )
+
+    /**
+     * @param rootId 库绑定的根目录 id
+     * @param dirs 本地已知的目录（dir_entries 里 isDir=1 的行）
+     * @param files 本地已知的文件（dir_entries 里 isDir=0 的行）
+     * @param ingestedByParent 每个目录里已入库的视频数（media_entries 按 remoteParentId 分组）
+     * @param isMedia 判断文件名是否为可入库视频
+     */
+    fun build(
+        rootId: String,
+        dirs: List<KnownDir>,
+        files: List<KnownDir>,
+        ingestedByParent: Map<String, Int>,
+        isMedia: (String) -> Boolean,
+    ): Result {
+        // ---------- 1. 建树：从 rootId 出发只保留可达节点 ----------
+        val childrenOf = HashMap<String, MutableList<KnownDir>>()
+        for (d in dirs) {
+            childrenOf.getOrPut(d.parentId) { mutableListOf() } += d
+        }
+
+        // BFS 过滤出 rootId 子树内的目录，避免把别的库/别的分支混进来
+        val reachable = LinkedHashMap<String, ScannedDir>()
+        val queue = ArrayDeque<Pair<String, String?>>() // itemId, parentId
+        queue.add(rootId to null)
+
+        while (queue.isNotEmpty()) {
+            val (id, parent) = queue.removeFirst()
+            if (id in reachable) continue
+            val name = if (parent == null) {
+                "根目录"
+            } else {
+                dirs.firstOrNull { it.itemId == id }?.name ?: id
+            }
+            reachable[id] = ScannedDir(dirId = id, parentId = parent, name = name)
+            childrenOf[id]?.forEach { child -> queue.add(child.itemId to id) }
+        }
+
+        // ---------- 2. 每个目录直接包含的视频数 ----------
+        val directMedia = HashMap<String, Int>()
+        for (f in files) {
+            if (f.parentId !in reachable) continue
+            if (!isMedia(f.name)) continue
+            directMedia[f.parentId] = (directMedia[f.parentId] ?: 0) + 1
+        }
+
+        // ---------- 3. 自底向上汇总 ----------
+        val byId = reachable.values.associateBy { it.dirId }
+        val depthOf = HashMap<String, Int>(reachable.size)
+
+        fun depth(id: String): Int {
+            depthOf[id]?.let { return it }
+            var d = 0
+            var cur = byId[id]?.parentId
+            var guard = 0
+            while (cur != null && guard < reachable.size) {
+                depthOf[cur]?.let {
+                    depthOf[id] = it + d + 1
+                    return depthOf[id]!!
+                }
+                d++
+                guard++
+                cur = byId[cur]?.parentId
+            }
+            depthOf[id] = d
+            return d
+        }
+
+        reachable.keys.forEach { depth(it) }
+        val ordered = reachable.values.sortedByDescending { depthOf[it.dirId] ?: 0 }
+
+        val states = HashMap<String, DirState>(reachable.size)
+        for (dir in ordered) {
+            var total = directMedia[dir.dirId] ?: 0
+            var ingested = ingestedByParent[dir.dirId] ?: 0
+            // 在 dir_entries 里有这个目录的直接内容记录，才叫「已知」
+            var known = dir.dirId in childrenOf || directMedia.containsKey(dir.dirId) ||
+                ingestedByParent.containsKey(dir.dirId)
+
+            childrenOf[dir.dirId]?.forEach { child ->
+                val cs = states[child.itemId] ?: DirState()
+                total += cs.total
+                ingested += cs.ingested
+                known = known || cs.known
+            }
+
+            states[dir.dirId] = DirState(total = total, ingested = ingested, known = known)
+        }
+
+        return Result(states = states, dirs = reachable.values.toList())
+    }
+}

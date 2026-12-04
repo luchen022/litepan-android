@@ -211,3 +211,13 @@ data class ParentMediaCount(
     val parentId: String,
     val itemCount: Int,
 )
+
+/**
+ * 目录树节点（本地已知的目录或文件）。
+ * 从 dir_entries 表查出，用于在本地重建目录结构。
+ */
+data class KnownDir(
+    val parentId: String,
+    val itemId: String,
+    val name: String,
+)

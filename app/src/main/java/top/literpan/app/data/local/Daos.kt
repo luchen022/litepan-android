@@ -46,6 +46,32 @@ interface DirDao {
     suspend fun getMeta(accountId: String, parentId: String): DirMetaEntity?
 
     /**
+     * 某个账号下**已知的全部目录**（parentId, itemId, name）。
+     *
+     * 只取 isDir=1 的行。dir_entries 里已经缓存了所有浏览过/扫描过的目录结构，
+     * 用这些数据就能在本地重建整棵目录树 —— 不需要再发网络请求。
+     */
+    @Query(
+        """
+        SELECT parentId, itemId, name FROM dir_entries
+        WHERE accountId = :accountId AND isDir = 1
+        """
+    )
+    suspend fun allDirs(accountId: String): List<KnownDir>
+
+    /**
+     * 某个账号下**已知的全部视频文件**（parentId, itemId, name）。
+     * 用于统计每个目录里有多少可入库的视频。
+     */
+    @Query(
+        """
+        SELECT parentId, itemId, name FROM dir_entries
+        WHERE accountId = :accountId AND isDir = 0
+        """
+    )
+    suspend fun allFiles(accountId: String): List<KnownDir>
+
+    /**
      * 事务内先删旧条目再批量插入，避免读到半截数据。
      */
     @Transaction

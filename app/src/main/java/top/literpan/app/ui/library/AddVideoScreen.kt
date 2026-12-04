@@ -356,12 +356,9 @@ private fun SelectionDot(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    // 三态判定：全选 / 部分 / 空。未知（没扫描过）单独处理，显示成空心
-    val known = stat?.known == true
-    val filled = known && stat != null && stat.total > 0 && stat.selected >= stat.total
-    val partial = known && stat != null && stat.selected > 0 && stat.selected < stat.total
-    // 已入库（库里已有条目）但本次没勾选，用小实心点区分
-    val ingestedOnly = stat != null && stat.selected == 0 && stat.ingested > 0
+    // 圆点表达「已入库 + 本次勾选」的覆盖进度，不是单纯的勾选状态
+    val filled = stat?.allFilled == true
+    val partial = stat?.partial == true
     val alpha = if (enabled) 1f else 0.4f
     val activeColor = MaterialTheme.colorScheme.primary
     val idleColor = MaterialTheme.colorScheme.outline
@@ -389,7 +386,7 @@ private fun SelectionDot(
                     // 内部填满一部分，直观表达「选了一部分」
                     val innerRadius = (r - stroke * 1.2f).coerceAtLeast(0f)
                     val ratio = if (stat != null && stat.total > 0) {
-                        (stat.selected.toFloat() / stat.total).coerceIn(0.15f, 0.85f)
+                        (stat.covered.toFloat() / stat.total).coerceIn(0.15f, 0.85f)
                     } else {
                         0.5f
                     }
@@ -406,18 +403,6 @@ private fun SelectionDot(
                     )
                 }
 
-                ingestedOnly -> {
-                    drawCircle(
-                        color = idleColor.copy(alpha = alpha * 0.7f),
-                        radius = r - stroke / 2,
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
-                    )
-                    drawCircle(
-                        color = activeColor.copy(alpha = alpha * 0.8f),
-                        radius = r * 0.42f,
-                    )
-                }
-
                 else -> drawCircle(
                     color = idleColor.copy(alpha = alpha),
                     radius = r - stroke / 2,
@@ -429,36 +414,30 @@ private fun SelectionDot(
 }
 
 /**
- * 文件夹副标题。
+ * 文件夹副标题 —— 直接告诉用户入库进度。
  *
- * 三件事要说清楚：本次勾了多少、已入库多少、以及有没有扫描过。
- * 「没扫描过」和「扫描过但里面没视频」必须区分，否则用户会误以为目录是空的。
+ * 用户的核心诉求是「方便管理」：一眼看出哪些目录已经处理完、哪些还有漏的。
+ * 所以这里优先显示「已入库 x / 总数 y」，而不是勾选状态。
  */
 private fun folderSubtitle(stat: FolderSelection?): String {
-    if (stat == null) return "未扫描，点圆点查看"
+    if (stat == null) return "本地无记录，点圆点扫描"
     return when {
-        // 已知且本次有勾选
-        stat.known && stat.selected > 0 && stat.total > 0 ->
-            "已选 ${stat.selected} / ${stat.total}" +
-                if (stat.ingested > 0) "，已入库 ${stat.ingested}" else ""
+        // 全部处理完
+        stat.allFilled -> "已全部入库 ${stat.ingested} 部"
 
-        // 已知全部选中
-        stat.known && stat.allSelected -> "全部已选 ${stat.total}" +
-            if (stat.ingested > 0) "，已入库 ${stat.ingested}" else ""
+        // 部分入库
+        stat.ingested > 0 && stat.total > 0 ->
+            "已入库 ${stat.ingested} / ${stat.total}" +
+                if (stat.selected > 0) "，本次勾选 ${stat.selected}" else ""
 
-        // 已知但本次没勾，库里有内容
-        stat.known && stat.ingested > 0 ->
-            "已入库 ${stat.ingested} 部，点圆点可再扫描"
+        // 有视频但一个都没入库
+        stat.known && stat.total > 0 -> "共 ${stat.total} 部，未入库"
 
-        // 已知里面有视频但没选
-        stat.known && stat.total > 0 -> "有 ${stat.total} 个视频，未选"
+        // 已知确实没视频
+        stat.known && stat.total == 0 -> "这里没有可入库的视频"
 
-        // 已知且真的空
-        stat.known -> "这里没有可入库的视频"
-
-        // 没扫描过 —— 不能说「空」
-        stat.ingested > 0 -> "已入库 ${stat.ingested} 部，未扫描子目录"
-        else -> "未扫描，点圆点查看"
+        // 未知
+        else -> "本地无记录，点圆点扫描"
     }
 }
 
