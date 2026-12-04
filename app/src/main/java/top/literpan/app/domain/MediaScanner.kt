@@ -11,6 +11,21 @@ data class ScanResult(
     val reachedLimit: Boolean,
     /** 成功配对到视频的附件数量（nfo + 图片） */
     val matchedArtifacts: Int = 0,
+    /**
+     * 扫描过程中走过的目录，含父子关系。
+     *
+     * 用途：文件夹右侧圆点要做**递归聚合** ——
+     * A 下面有 A1..A10，A1 全选了，A 应显示半满。
+     * 光看每个目录自己的文件不够，必须知道谁是谁的子目录。
+     */
+    val dirs: List<ScannedDir> = emptyList(),
+)
+
+/** 扫描过程中经过的一个目录 */
+data class ScannedDir(
+    val dirId: String,
+    val parentId: String?,
+    val name: String,
 )
 
 /** 扫描到的附件（nfo / 图片） */
@@ -74,8 +89,12 @@ class MediaScanner(
         var matchedArtifacts = 0
 
         // 广度优先，避免深层递归爆栈
-        val queue = ArrayDeque<Pair<String, String>>() // dirId to relativePrefix
-        queue.add(rootId to "")
+        val queue = ArrayDeque<Triple<String, String, String?>>() // dirId, prefix, parentId
+        queue.add(Triple(rootId, "", null))
+
+        // 记录走过的目录，供上层做递归聚合
+        val dirs = mutableListOf<ScannedDir>()
+        dirs += ScannedDir(dirId = rootId, parentId = null, name = rootName)
 
         while (queue.isNotEmpty()) {
             if (files.size >= maxFiles) {
@@ -87,7 +106,7 @@ class MediaScanner(
                 break
             }
 
-            val (dirId, prefix) = queue.removeFirst()
+            val (dirId, prefix, parentId) = queue.removeFirst()
             dirsVisited++
             onProgress(dirsVisited, files.size)
 
@@ -111,7 +130,8 @@ class MediaScanner(
                     }
                     if (includeSubDirs) {
                         val childPrefix = if (prefix.isEmpty()) entry.name else "$prefix/${entry.name}"
-                        queue.add(entry.id to childPrefix)
+                        dirs += ScannedDir(dirId = entry.id, parentId = dirId, name = entry.name)
+                        queue.add(Triple(entry.id, childPrefix, dirId))
                     } else {
                         skippedDirs++
                     }

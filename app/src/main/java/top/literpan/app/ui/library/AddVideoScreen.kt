@@ -356,9 +356,11 @@ private fun SelectionDot(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val filled = stat?.allSelected == true
-    val partial = stat != null && stat.selected > 0 && !stat.allSelected
-    // 已入库但本次没勾选 —— 用小尺寸实心点区分开
+    // 三态判定：全选 / 部分 / 空。未知（没扫描过）单独处理，显示成空心
+    val known = stat?.known == true
+    val filled = known && stat != null && stat.total > 0 && stat.selected >= stat.total
+    val partial = known && stat != null && stat.selected > 0 && stat.selected < stat.total
+    // 已入库（库里已有条目）但本次没勾选，用小实心点区分
     val ingestedOnly = stat != null && stat.selected == 0 && stat.ingested > 0
     val alpha = if (enabled) 1f else 0.4f
     val activeColor = MaterialTheme.colorScheme.primary
@@ -384,22 +386,27 @@ private fun SelectionDot(
                         radius = r - stroke / 2,
                         style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
                     )
-                    val halfRadius = (r - stroke * 1.4f).coerceAtLeast(0f)
+                    // 内部填满一部分，直观表达「选了一部分」
+                    val innerRadius = (r - stroke * 1.2f).coerceAtLeast(0f)
+                    val ratio = if (stat != null && stat.total > 0) {
+                        (stat.selected.toFloat() / stat.total).coerceIn(0.15f, 0.85f)
+                    } else {
+                        0.5f
+                    }
                     drawArc(
                         color = activeColor.copy(alpha = alpha),
                         startAngle = 90f,
-                        sweepAngle = 180f,
+                        sweepAngle = 360f * ratio,
                         useCenter = true,
                         topLeft = androidx.compose.ui.geometry.Offset(
-                            center.x - halfRadius,
-                            center.y - halfRadius,
+                            center.x - innerRadius,
+                            center.y - innerRadius,
                         ),
-                        size = androidx.compose.ui.geometry.Size(halfRadius * 2, halfRadius * 2),
+                        size = androidx.compose.ui.geometry.Size(innerRadius * 2, innerRadius * 2),
                     )
                 }
 
                 ingestedOnly -> {
-                    // 外圈画虚化的环 + 内部小实心点：已入库但本次没选
                     drawCircle(
                         color = idleColor.copy(alpha = alpha * 0.7f),
                         radius = r - stroke / 2,
@@ -421,17 +428,37 @@ private fun SelectionDot(
     }
 }
 
-/** 文件夹副标题文案。区分「本次勾选」与「已入库」两种来源。 */
+/**
+ * 文件夹副标题。
+ *
+ * 三件事要说清楚：本次勾了多少、已入库多少、以及有没有扫描过。
+ * 「没扫描过」和「扫描过但里面没视频」必须区分，否则用户会误以为目录是空的。
+ */
 private fun folderSubtitle(stat: FolderSelection?): String {
-    if (stat == null) return "点圆点可扫描此目录"
+    if (stat == null) return "未扫描，点圆点查看"
     return when {
-        stat.selected > 0 && stat.total > 0 ->
-            "本次已选 ${stat.selected} / ${stat.total}" +
+        // 已知且本次有勾选
+        stat.known && stat.selected > 0 && stat.total > 0 ->
+            "已选 ${stat.selected} / ${stat.total}" +
                 if (stat.ingested > 0) "，已入库 ${stat.ingested}" else ""
 
-        stat.ingested > 0 -> "已入库 ${stat.ingested} 部，点圆点可再扫描"
-        stat.total > 0 -> "有 ${stat.total} 个视频，未选择"
-        else -> "这里没有可入库的视频"
+        // 已知全部选中
+        stat.known && stat.allSelected -> "全部已选 ${stat.total}" +
+            if (stat.ingested > 0) "，已入库 ${stat.ingested}" else ""
+
+        // 已知但本次没勾，库里有内容
+        stat.known && stat.ingested > 0 ->
+            "已入库 ${stat.ingested} 部，点圆点可再扫描"
+
+        // 已知里面有视频但没选
+        stat.known && stat.total > 0 -> "有 ${stat.total} 个视频，未选"
+
+        // 已知且真的空
+        stat.known -> "这里没有可入库的视频"
+
+        // 没扫描过 —— 不能说「空」
+        stat.ingested > 0 -> "已入库 ${stat.ingested} 部，未扫描子目录"
+        else -> "未扫描，点圆点查看"
     }
 }
 

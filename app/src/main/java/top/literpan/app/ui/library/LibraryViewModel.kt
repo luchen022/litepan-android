@@ -20,6 +20,7 @@ import top.literpan.app.data.InboundFile
 import top.literpan.app.data.local.AccountEntity
 import top.literpan.app.domain.SearchScope
 import kotlinx.coroutines.flow.flowOf
+import top.literpan.app.domain.FolderSelectionAggregator
 import top.literpan.app.domain.SortMode
 import top.literpan.app.domain.EntrySorter
 import top.literpan.app.data.local.EntryActorEntity
@@ -177,6 +178,12 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     private val _folderStats = MutableStateFlow<Map<String, FolderSelection>>(emptyMap())
     val folderStats: StateFlow<Map<String, FolderSelection>> = _folderStats.asStateFlow()
 
+    /**
+     * 最近一次扫描算出的聚合状态（含子孙），优先级高于浏览估算。
+     * 换目录不会清空 —— 换目录恰恰是用户最需要看到父级汇总的时候。
+     */
+    private var scanAggregates: Map<String, FolderSelection> = emptyMap()
+
     /** 每个网盘目录里**已入库**的媒体数量，来自数据库，key = parentId */
     private val _ingestedByParent = MutableStateFlow<Map<String, Int>>(emptyMap())
     val ingestedByParent: StateFlow<Map<String, Int>> = _ingestedByParent.asStateFlow()
@@ -303,6 +310,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         _pickedSelection.value = emptySet()
         _pickedFiles.clear()
         _folderStats.value = emptyMap()
+        scanAggregates = emptyMap()
         _scanResult.value = null
         _pathStack.value = listOf(PickerCrumb(lib.remoteRootId, "根目录"))
         loadIngestedCounts(lib.id)
@@ -332,6 +340,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         _pickedSelection.value = emptySet()
         _pickedFiles.clear()
         _folderStats.value = emptyMap()
+        scanAggregates = emptyMap()
         _ingestedByParent.value = emptyMap()
         _scanResult.value = null
     }
@@ -362,7 +371,6 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             .groupBy { it.parentId }
             .mapValues { (_, files) -> files.size to files.count { it.itemId in selection } }
 
-        // 合并：文件夹可能是「进过但没入库」或「没进过但库里有」
         val parentIds = browsed.keys + ingested.keys
         val stats = parentIds.associateWith { parentId ->
             val (total, picked) = browsed[parentId] ?: (0 to 0)
@@ -370,9 +378,59 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                 total = total,
                 selected = picked,
                 ingested = ingested[parentId] ?: 0,
+                // 进过这个目录（知道它的直接内容）就算已知
+                known = total > 0 || parentId in browsed,
             )
         }
-        _folderStats.value = stats
+        // 已有扫描聚合结果的目录要保留聚合值 —— 那是**含子孙**的统计，
+        // 比这里只看直接文件的估算更准。覆盖掉会让父文件夹的圆点退回「只看本层」。
+        val base = scanAggregates
+        _folderStats.value = if (base.isEmpty()) {
+            stats
+        } else {
+            base + stats.filterKeys { it !in base }
+        }
+    }
+
+    /**
+     * 根据最近一次扫描的目录树，递归计算每个文件夹的选中状态。
+     *
+     * 这是用户要的效果：A 下有 A1..A10，A1 全选了 →
+     * A 显示半满、A1 显示全满、A2..A10 显示空。
+     * 靠 [FolderSelectionAggregator] 自底向上汇总。
+     */
+    private fun recomputeFolderStatsFromScan() {
+        val preview = _scanResult.value ?: return
+        val dirs = preview.dirs
+        if (dirs.isEmpty()) return
+
+        // 每个目录直接包含的视频数、其中被选中的数
+        val filesByDir = preview.files.groupingBy { it.parentId }.eachCount()
+        val selectedByDir = preview.files
+            .filter { it.fileId in preview.selected }
+            .groupingBy { it.parentId }
+            .eachCount()
+
+        // 扫描覆盖到的目录 = 这次知道内容的目录
+        val visited = dirs.map { it.dirId }.toSet()
+
+        val aggregated = FolderSelectionAggregator.aggregate(
+            dirs = dirs,
+            visited = visited,
+            filesByDir = filesByDir,
+            selectedByDir = selectedByDir,
+        )
+
+        val ingested = _ingestedByParent.value
+        scanAggregates = aggregated.mapValues { (dirId, agg) ->
+            FolderSelection(
+                total = agg.total,
+                selected = agg.selected,
+                ingested = ingested[dirId] ?: 0,
+                known = agg.known,
+            )
+        }
+        _folderStats.value = scanAggregates
     }
 
     /** 打开选择器时一次性拉取「每个目录已入库多少」，用于圆点显示 */
@@ -424,7 +482,10 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                     truncated = payload.truncated,
                     selected = payload.files.map { it.fileId }.toSet(),
                     matchedArtifacts = payload.matchedArtifacts,
+                    dirs = payload.dirs,
                 )
+                // 扫描完成后重算文件夹圆点：现在知道子树里有什么了
+                recomputeFolderStatsFromScan()
                 if (payload.files.isEmpty()) {
                     _message.value = "这个文件夹里没有找到视频文件"
                 }
@@ -440,6 +501,8 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         _scanResult.value = current.copy(
             selected = if (fileId in selected) selected - fileId else selected + fileId
         )
+        // 勾选变化要立刻反映到父文件夹的圆点状态
+        recomputeFolderStatsFromScan()
     }
 
     fun cancelScan() {
@@ -827,9 +890,16 @@ data class FolderSelection(
     val selected: Int,
     /** 这个目录里**已经入库**的数量，来自数据库 */
     val ingested: Int = 0,
+    /**
+     * 是否知道这个目录（子树）里有什么。
+     *
+     * false 表示**完全没扫描过** —— UI 上不能显示成「空」，
+     * 那是在骗用户。显示成空心但配文「点圆点扫描」。
+     */
+    val known: Boolean = false,
 ) {
-    /** 本次看到的全都勾上了 */
-    val allSelected: Boolean get() = total > 0 && selected >= total
+    /** 已知内容且全部勾上了。未知目录一律不算全选 */
+    val allSelected: Boolean get() = known && total > 0 && selected >= total
 
     /** 一个都没勾 */
     val noneSelected: Boolean get() = selected == 0

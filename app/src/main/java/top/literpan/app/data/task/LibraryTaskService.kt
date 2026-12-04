@@ -62,6 +62,7 @@ class LibraryTaskService(
             skippedDirs = result.skippedDirs,
             truncated = result.truncated,
             matchedArtifacts = result.matchedArtifacts,
+            dirs = result.dirs,
         )
         onScanned(payload)
         "扫描完成：找到 ${result.files.size} 个视频" +
@@ -200,6 +201,8 @@ data class ScanTaskResult(
     val skippedDirs: Int,
     val truncated: Boolean,
     val matchedArtifacts: Int,
+    /** 扫描走过的目录树，用于文件夹圆点的递归聚合 */
+    val dirs: List<top.literpan.app.domain.ScannedDir> = emptyList(),
 )
 
 /** 从 ScanEntry 构造 InboundFile（保留相对路径与附件） */
