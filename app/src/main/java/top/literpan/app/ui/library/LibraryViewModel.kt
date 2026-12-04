@@ -18,6 +18,8 @@ import top.literpan.app.AppContainer
 import top.literpan.app.data.ArtifactSet
 import top.literpan.app.data.InboundFile
 import top.literpan.app.data.local.AccountEntity
+import top.literpan.app.domain.SearchScope
+import kotlinx.coroutines.flow.flowOf
 import top.literpan.app.domain.SortMode
 import top.literpan.app.domain.EntrySorter
 import top.literpan.app.data.local.EntryActorEntity
@@ -113,6 +115,14 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     private val _searchOnlyWithMeta = MutableStateFlow(false)
     val searchOnlyWithMeta: StateFlow<Boolean> = _searchOnlyWithMeta.asStateFlow()
 
+    /** 搜索范围：哪些字段参与匹配，默认全开 */
+    private val _searchScope = MutableStateFlow(SearchScope.ALL)
+    val searchScope: StateFlow<SearchScope> = _searchScope.asStateFlow()
+
+    fun toggleSearchField(field: SearchScope.Field) {
+        _searchScope.value = _searchScope.value.toggle(field)
+    }
+
     /** 搜索中（结果来自数据库 LIKE 查询） */
     private val _searching = MutableStateFlow(false)
     val searching: StateFlow<Boolean> = _searching.asStateFlow()
@@ -181,17 +191,22 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         // flatMapLatest 保证上一次查询被取消，不会泄漏数据源。
         viewModelScope.launch {
             combine(
-                // StateFlow 本身已去重，无需再 distinctUntilChanged
                 _selectedLibraryId.filterNotNull(),
                 _query.debounce(300),
                 _searchOnlyWithMeta,
-            ) { libId, q, onlyMeta -> Triple(libId, q.trim(), onlyMeta) }
-                .flatMapLatest { (libId, q, onlyMeta) ->
-                    _searching.value = q.isNotEmpty()
-                    if (q.isEmpty()) {
-                        repo.observeEntries(libId)
+                _searchScope,
+            ) { libId, q, onlyMeta, scope ->
+                SearchRequest(libId, q.trim(), onlyMeta, scope)
+            }
+                .flatMapLatest { req ->
+                    _searching.value = req.keyword.isNotEmpty()
+                    if (req.keyword.isEmpty()) {
+                        repo.observeEntries(req.libraryId)
+                    } else if (!req.scope.hasAny) {
+                        // 一个字段都没开，直接给空结果，不必查库
+                        flowOf(emptyList())
                     } else {
-                        repo.searchEntries(libId, q, onlyMeta)
+                        repo.searchEntries(req.libraryId, req.keyword, req.onlyMeta, req.scope)
                     }
                 }
                 // 排序随模式变化实时重排，不重新查库
@@ -199,6 +214,14 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                 .collect { _entries.value = it }
         }
     }
+
+    /** 搜索请求参数集合，避免 combine 里塞四元组 */
+    private data class SearchRequest(
+        val libraryId: String,
+        val keyword: String,
+        val onlyMeta: Boolean,
+        val scope: SearchScope,
+    )
 
     fun selectLibrary(id: String) {
         _selectedLibraryId.value = id

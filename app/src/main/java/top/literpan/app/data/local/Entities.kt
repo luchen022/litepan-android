@@ -197,11 +197,11 @@ data class EntryGenreEntity(
 /** 类型标签及其作品数，用于标签筛选与热门统计 */
 data class GenreCount(
     val genre: String,
-    val count: Int,
+    val itemCount: Int,
 )
 
 /** 演员及其作品数 */
 data class ActorCount(
     val name: String,
-    val count: Int,
+    val itemCount: Int,
 )

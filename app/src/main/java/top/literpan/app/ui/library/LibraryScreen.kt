@@ -88,6 +88,7 @@ fun LibraryScreen(
     val detailActors by vm.detailActors.collectAsStateWithLifecycle()
     val detailGenres by vm.detailGenres.collectAsStateWithLifecycle()
     val sortMode by vm.sortMode.collectAsStateWithLifecycle()
+    val searchScope by vm.searchScope.collectAsStateWithLifecycle()
 
     val snackbar = remember { SnackbarHostState() }
     var showCreate by remember { mutableStateOf(false) }
@@ -217,7 +218,17 @@ fun LibraryScreen(
                     OutlinedTextField(
                         value = query,
                         onValueChange = { vm.setQuery(it) },
-                        placeholder = { Text("搜索标题、文件名、简介") },
+                        placeholder = {
+                            Text(
+                                if (searchScope.hasAny) {
+                                    "搜索" + SearchScope.Field.entries
+                                        .filter { searchScope.isOn(it) }
+                                        .joinToString("、") { it.label }
+                                } else {
+                                    "请先选择搜索范围"
+                                }
+                            )
+                        },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         trailingIcon = {
                             if (query.isNotEmpty()) {
@@ -231,6 +242,23 @@ fun LibraryScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     )
+                    // 搜索范围：点一下切换某个字段是否参与匹配
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SearchScope.Field.entries.forEach { field ->
+                            FilterChip(
+                                selected = searchScope.isOn(field),
+                                onClick = { vm.toggleSearchField(field) },
+                                label = { Text(field.label, fontSize = 12.sp) },
+                            )
+                        }
+                    }
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(start = 12.dp, bottom = 4.dp),
@@ -246,8 +274,12 @@ fun LibraryScreen(
                 if (entries.isEmpty()) {
                     if (query.isNotEmpty()) {
                         EmptyState(
-                            title = "没有匹配的结果",
-                            hint = "换个关键词试试，或者清空搜索回到全部内容。",
+                            title = if (!searchScope.hasAny) "没有选择搜索范围" else "没有匹配的结果",
+                            hint = if (!searchScope.hasAny) {
+                                "上面至少要开启一个字段（标题 / 文件名 / 简介 / 演员 / 类型）。"
+                            } else {
+                                "换个关键词试试，或者调整上面的搜索范围。"
+                            },
                         )
                     } else {
                         EmptyState(
@@ -443,8 +475,13 @@ private fun EntryCard(
                             .background(Color.Black.copy(alpha = 0.72f))
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     ) {
+                        val ratingText = if (rating % 1.0 == 0.0) {
+                            rating.toInt().toString()
+                        } else {
+                            String.format(java.util.Locale.US, "%.1f", rating)
+                        }
                         Text(
-                            "★ ${if (rating % 1.0 == 0.0) rating.toInt().toString() else String.format(java.util.Locale.US, "%.1f", rating)}",
+                            "★ $ratingText",
                             fontSize = 10.sp,
                             color = Color.White,
                             fontWeight = FontWeight.Medium,

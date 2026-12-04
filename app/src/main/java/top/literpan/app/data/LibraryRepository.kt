@@ -19,6 +19,7 @@ import top.literpan.app.data.local.MediaEntryEntity.Companion.MEDIA_UNKNOWN
 import top.literpan.app.domain.MediaFormats
 import top.literpan.app.domain.NfoData
 import top.literpan.app.domain.NfoParser
+import top.literpan.app.domain.SearchScope
 import top.literpan.app.domain.ScannedArtifact
 import java.io.File
 import java.io.IOException
@@ -87,8 +88,18 @@ class LibraryRepository(
         libraryId: String,
         keyword: String,
         onlyWithMeta: Boolean = false,
+        scope: SearchScope = SearchScope.ALL,
     ): Flow<List<MediaEntryEntity>> =
-        db.libraryDao().searchEntries(libraryId, keyword.trim(), onlyWithMeta)
+        db.libraryDao().searchEntries(
+            libraryId = libraryId,
+            keyword = keyword.trim(),
+            onlyWithMeta = onlyWithMeta,
+            matchTitle = scope.title,
+            matchFileName = scope.fileName,
+            matchPlot = scope.plot,
+            matchActor = scope.actor,
+            matchGenre = scope.genre,
+        )
 
     // ---------------------------------------------------------------- 改名
 

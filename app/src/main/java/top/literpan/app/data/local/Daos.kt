@@ -206,9 +206,9 @@ interface LibraryDao {
     /** 所有类型标签及数量，可用于「标签云」或筛选 */
     @Query(
         """
-        SELECT genre, COUNT(*) AS count FROM entry_genres
+        SELECT genre, COUNT(*) AS itemCount FROM entry_genres
         GROUP BY genre COLLATE NOCASE
-        ORDER BY count DESC
+        ORDER BY itemCount DESC
         """
     )
     suspend fun allGenres(): List<GenreCount>
@@ -237,9 +237,9 @@ interface LibraryDao {
      */
     @Query(
         """
-        SELECT a.name, COUNT(*) AS count FROM entry_actors a
+        SELECT a.name, COUNT(*) AS itemCount FROM entry_actors a
         GROUP BY a.name COLLATE NOCASE
-        ORDER BY count DESC
+        ORDER BY itemCount DESC
         """
     )
     suspend fun allActors(): List<ActorCount>
@@ -257,18 +257,30 @@ interface LibraryDao {
     suspend fun entriesWithLegacyJson(): List<MediaEntryEntity>
 
     /**
-     * 库内搜索。关键词匹配标题、原始文件名、简介，空关键词返回全部。
-     * 用 LIKE 做本地过滤，不打网络 —— 库里条目数量有限，足够快。
+     * 库内搜索。**支持的字段由调用方指定**。
+     *
+     * 每个 `matchXxx` 是开关：只有为 1 的字段参与匹配。
+     * 演员和类型在关联表里，用 EXISTS 子查询而不是 JOIN ——
+     * JOIN 会让一个条目因为多个演员而重复出现多行。
+     *
+     * 关键词为空时返回全部（不受字段开关影响）。
      */
     @Query(
         """
         SELECT * FROM media_entries
         WHERE libraryId = :libraryId
           AND (:keyword = ''
-               OR title LIKE '%' || :keyword || '%'
-               OR remoteFileName LIKE '%' || :keyword || '%'
-               OR remotePath LIKE '%' || :keyword || '%'
-               OR plot LIKE '%' || :keyword || '%')
+               OR (:matchTitle = 1 AND title LIKE '%' || :keyword || '%')
+               OR (:matchFileName = 1 AND remoteFileName LIKE '%' || :keyword || '%')
+               OR (:matchPlot = 1 AND plot LIKE '%' || :keyword || '%')
+               OR (:matchActor = 1 AND EXISTS (
+                     SELECT 1 FROM entry_actors a
+                     WHERE a.entryId = media_entries.id AND a.name LIKE '%' || :keyword || '%'
+                   ))
+               OR (:matchGenre = 1 AND EXISTS (
+                     SELECT 1 FROM entry_genres g
+                     WHERE g.entryId = media_entries.id AND g.genre LIKE '%' || :keyword || '%'
+                   )))
           AND (:onlyWithMeta = 0 OR metaState != 'none')
         ORDER BY addedAt DESC
         """
@@ -277,6 +289,11 @@ interface LibraryDao {
         libraryId: String,
         keyword: String,
         onlyWithMeta: Boolean,
+        matchTitle: Boolean,
+        matchFileName: Boolean,
+        matchPlot: Boolean,
+        matchActor: Boolean,
+        matchGenre: Boolean,
     ): Flow<List<MediaEntryEntity>>
 
     /** 库内条目总数，用于管理页展示 */
