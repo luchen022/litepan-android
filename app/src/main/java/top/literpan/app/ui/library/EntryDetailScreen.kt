@@ -48,6 +48,8 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import java.io.File
 import top.literpan.app.data.local.MediaEntryEntity
+import top.literpan.app.data.parseActorsJson
+import top.literpan.app.data.parseMetaJson
 
 /**
  * 条目详情页 —— 全屏沉浸式。
@@ -436,55 +438,26 @@ data class EntryDetailData(
     }
 }
 
-/** 从 actorsJson 解析演员，失败返回空列表 */
-private fun parseActorsSafe(json: String): List<UiActor> {
-    if (json.isBlank() || json == "[]") return emptyList()
-    val re = Regex("\"name\":\"(.*?)\",\"role\":\"(.*?)\",\"thumb\":\"(.*?)\"")
-    return re.findAll(json)
-        .map { m ->
-            val name = unescapeJsonText(m.groupValues[1])
+/**
+ * 从 actorsJson 解析演员。
+ *
+ * 走 Moshi，**不再用正则** —— 之前这里用惰性匹配 + 可选组的正则，
+ * 既不健壮也没必要。
+ */
+private fun parseActorsSafe(json: String): List<UiActor> =
+    parseActorsJson(json)
+        .map { a ->
             UiActor(
-                name = name,
-                role = unescapeJsonText(m.groupValues[2]),
-                avatarUrl = unescapeJsonText(m.groupValues[3]).takeIf { isHttpUrl(it) },
+                name = a.name,
+                role = a.role,
+                avatarUrl = a.thumb.takeIf { isHttpUrl(it) },
             )
         }
         .filter { it.name.isNotBlank() }
         .take(12)
-        .toList()
-}
 
-/** metaJson 解析（容错版，正则失败就返回空） */
-private fun parseMetaJsonSafe(json: String): Map<String, String> {
-    if (json.isBlank() || json == "{}") return emptyMap()
-    val re = Regex("\"([^\"]+)\":\"((?:\\\\.|[^\"])*)\"")
-    return re.findAll(json).associate { m ->
-        m.groupValues[1] to unescapeJsonText(m.groupValues[2])
-    }
-}
-
-/** 还原 JSON 转义 */
-private fun unescapeJsonText(raw: String): String {
-    if ('\\' !in raw) return raw
-    return buildString {
-        var i = 0
-        while (i < raw.length) {
-            val c = raw[i]
-            if (c == '\\' && i + 1 < raw.length) {
-                when (val n = raw[i + 1]) {
-                    'n' -> { append('\n'); i += 2 }
-                    'r' -> { append('\r'); i += 2 }
-                    't' -> { append('\t'); i += 2 }
-                    '"' -> { append('"'); i += 2 }
-                    '\\' -> { append('\\'); i += 2 }
-                    else -> { append(n); i += 2 }
-                }
-            } else {
-                append(c); i++
-            }
-        }
-    }
-}
+/** metaJson 解析，走 Moshi */
+private fun parseMetaJsonSafe(json: String): Map<String, String> = parseMetaJson(json)
 
 private fun isHttpUrl(url: String): Boolean {
     val t = url.trim()

@@ -619,19 +619,62 @@ data class AddResult(
     val errors: List<String>,
 )
 
-/** Map -> 扁平 JSON，供 metaJson 使用 */
-private fun Map<String, String>.toJson(): String =
-    entries.joinToString(prefix = "{", postfix = "}", separator = ",") { (k, v) ->
-        "\"${top.literpan.app.domain.escapeJson(k)}\":\"${top.literpan.app.domain.escapeJson(v)}\""
-    }
+/** Map -> 扁平 JSON，供 metaJson 使用。用 Moshi 生成，保证转义正确。 */
+object MetaJsonCodec {
+    fun toJson(map: Map<String, String>): String =
+        runCatching { META_JSON_ADAPTER.toJson(map) }.getOrElse { "{}" }
+}
 
-/** JSON -> Map */
+private fun Map<String, String>.toJson(): String = MetaJsonCodec.toJson(this)
+
+/**
+ * JSON -> Map。
+ *
+ * **绝对不能用正则解析 JSON。** 之前这里用
+ * `Regex("\"(.+?)\":\"(.+?)\"(?=,|})")`，其中的裸 `}` 在 Android 的
+ * ICU 正则引擎下编译失败，抛 PatternSyntaxException 直接把 App 打崩 ——
+ * 而 JVM 的 java.util.regex 接受这种写法，所以单元测试完全测不出来。
+ */
 fun parseMetaJson(json: String): Map<String, String> {
     if (json.isBlank() || json == "{}") return emptyMap()
-    val re = Regex("\"(.+?)\":\"(.+?)\"(?=,|})")
-    return re.findAll(json)
-        .associate { m ->
-            top.literpan.app.domain.unescapeJson(m.groupValues[1]) to
-                top.literpan.app.domain.unescapeJson(m.groupValues[2])
-        }
+    return runCatching {
+        META_JSON_ADAPTER.fromJson(json) ?: emptyMap()
+    }.getOrDefault(emptyMap())
 }
+
+/**
+ * 演员列表 JSON -> 结构。
+ * 同样走 Moshi，不用正则。
+ */
+fun parseActorsJson(json: String): List<ActorEntry> {
+    if (json.isBlank() || json == "[]") return emptyList()
+    return runCatching {
+        ACTORS_ADAPTER.fromJson(json) ?: emptyList()
+    }.getOrDefault(emptyList())
+}
+
+/** 演员数据，与 NfoParser.actorsJson 的输出结构一致 */
+data class ActorEntry(
+    val name: String = "",
+    val role: String = "",
+    val thumb: String = "",
+)
+
+private val META_JSON_ADAPTER: com.squareup.moshi.JsonAdapter<Map<String, String>> =
+    com.squareup.moshi.Moshi.Builder()
+        .build()
+        .adapter(
+            com.squareup.moshi.Types.newParameterizedType(
+                Map::class.java, String::class.java, String::class.java,
+            )
+        )
+
+private val ACTORS_ADAPTER: com.squareup.moshi.JsonAdapter<List<ActorEntry>> =
+    com.squareup.moshi.Moshi.Builder()
+        .add(com.squareup.moshi.KotlinJsonAdapterFactory())
+        .build()
+        .adapter(
+            com.squareup.moshi.Types.newParameterizedType(
+                List::class.java, ActorEntry::class.java,
+            )
+        )

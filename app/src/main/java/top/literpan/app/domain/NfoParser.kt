@@ -306,13 +306,21 @@ object NfoParser {
         }
     }
 
-    /** 取某个标签的文本，兼容 CDATA 与普通文本 */
+    /**
+     * 取某个标签的文本，兼容 CDATA 与普通文本。
+     *
+     * 正则必须用 runCatching 包住：Android 的 ICU 引擎比 JVM 严格，
+     * 某些写法在 JVM 能编译、在真机上抛 PatternSyntaxException 打崩进程。
+     * 这里 tag 虽是硬编码，但多一层保险不吃亏。
+     */
     private fun tagText(text: String, tag: String): String {
-        val re = Regex(
-            "<$tag>\\s*(?:<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>|([\\s\\S]*?))\\s*</$tag>",
-            RegexOption.IGNORE_CASE,
-        )
-        val m = re.find(text) ?: return ""
+        val m = runCatching {
+            val re = Regex(
+                "<$tag>\\s*(?:<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>|([\\s\\S]*?))\\s*</$tag>",
+                RegexOption.IGNORE_CASE,
+            )
+            re.find(text)
+        }.getOrNull() ?: return ""
         // 组 1 是 CDATA 内容，组 2 是普通文本；两者互斥
         val raw = m.groupValues[1].ifBlank { m.groupValues[2] }
         return decodeXmlEntities(raw).trim()
