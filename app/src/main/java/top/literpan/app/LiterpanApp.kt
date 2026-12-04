@@ -70,7 +70,11 @@ class AppContainer(app: Application) {
             runCatching { directoryRepository.repairEmptyDirs() }
             // 旧版本只认 NFO，只有海报的条目状态停在 none，这里一次性纠正
             runCatching { libraryRepository.repairMetaState() }
-            // 本地已有 NFO 但额外字段为空的，用新解析器重读一遍（无需重新下载）
+            // 旧数据迁移：把 actorsJson / metaJson 拆进关联表。
+            // 必须排在 reparse 之前 —— 否则重解析会先写结构化数据，
+            // 迁移器再跑就查不到 legacy JSON 了（虽然无害，但会白跑一趟）。
+            runCatching { top.literpan.app.data.LegacyMetaMigrator(database).migrate() }
+            // 本地已有 NFO 但结构化字段为空的，用新解析器重读一遍（无需重新下载）
             runCatching { libraryRepository.reparseLocalNfos() }
             // 把用户设置的请求间隔应用到节流器
             runCatching {

@@ -20,6 +20,8 @@ import top.literpan.app.data.InboundFile
 import top.literpan.app.data.local.AccountEntity
 import top.literpan.app.domain.SortMode
 import top.literpan.app.domain.EntrySorter
+import top.literpan.app.data.local.EntryActorEntity
+import top.literpan.app.data.local.EntryGenreEntity
 import top.literpan.app.data.local.LibraryEntity
 import top.literpan.app.data.task.TaskKind
 import top.literpan.app.data.task.buildInboundFiles
@@ -50,6 +52,37 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _entries = MutableStateFlow<List<MediaEntryEntity>>(emptyList())
     val entries: StateFlow<List<MediaEntryEntity>> = _entries.asStateFlow()
+
+    // ---------------------------------------------------------- 详情页关联数据
+
+    /** 当前详情页的演员（按 order） */
+    private val _detailActors = MutableStateFlow<List<EntryActorEntity>>(emptyList())
+    val detailActors: StateFlow<List<EntryActorEntity>> = _detailActors.asStateFlow()
+
+    /** 当前详情页的类型标签 */
+    private val _detailGenres = MutableStateFlow<List<EntryGenreEntity>>(emptyList())
+    val detailGenres: StateFlow<List<EntryGenreEntity>> = _detailGenres.asStateFlow()
+
+    /** 打开详情页时加载该条目的演员与类型 */
+    fun loadDetailRelations(entryId: String) {
+        viewModelScope.launch {
+            runCatching {
+                repo.actorsOf(entryId) to repo.genresOf(entryId)
+            }.onSuccess { (actors, genres) ->
+                _detailActors.value = actors
+                _detailGenres.value = genres
+            }.onFailure {
+                _detailActors.value = emptyList()
+                _detailGenres.value = emptyList()
+            }
+        }
+    }
+
+    /** 详情页关闭时清掉，避免切换条目时闪现上一条的数据 */
+    fun clearDetailRelations() {
+        _detailActors.value = emptyList()
+        _detailGenres.value = emptyList()
+    }
 
     // ---------------------------------------------------------- 作品检索页
 

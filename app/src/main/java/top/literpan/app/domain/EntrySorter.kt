@@ -1,7 +1,6 @@
 package top.literpan.app.domain
 
 import top.literpan.app.data.local.MediaEntryEntity
-import top.literpan.app.data.parseMetaJson
 
 /** 作品列表排序方式 */
 enum class SortMode(val label: String) {
@@ -53,17 +52,8 @@ object EntrySorter {
         }
     }
 
-    /**
-     * 提取评分。metaJson 里存的是字符串，可能是 "8.1" 也可能带后缀。
-     * 解析不出来就当没有评分。
-     */
-    fun ratingOf(entry: MediaEntryEntity): Double? {
-        val raw = parseMetaJson(entry.metaJson)["rating"]?.trim() ?: return null
-        if (raw.isBlank()) return null
-        // 兼容 "8.1/10"、"8.1分" 这类写法
-        val numeric = Regex("[-+]?[0-9]*\\.?[0-9]+").find(raw)?.value ?: return null
-        return numeric.toDoubleOrNull()
-    }
+    /** 评分现在直接从独立列读，不需要解析 JSON */
+    fun ratingOf(entry: MediaEntryEntity): Double? = entry.rating
 
     fun displayTitle(entry: MediaEntryEntity): String =
         entry.title.ifBlank { entry.remoteFileName }

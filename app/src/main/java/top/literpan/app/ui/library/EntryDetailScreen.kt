@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import java.io.File
+import top.literpan.app.data.local.EntryActorEntity
+import top.literpan.app.data.local.EntryGenreEntity
 import top.literpan.app.data.local.MediaEntryEntity
 import top.literpan.app.data.parseActorsJson
 import top.literpan.app.data.parseMetaJson
@@ -65,6 +67,8 @@ import top.literpan.app.data.parseMetaJson
 @Composable
 fun EntryDetailScreen(
     entry: MediaEntryEntity,
+    actorRows: List<EntryActorEntity>,
+    genreRows: List<EntryGenreEntity>,
     onBack: () -> Unit,
     onPlay: () -> Unit,
     onEdit: () -> Unit,
@@ -72,9 +76,9 @@ fun EntryDetailScreen(
     onOpenActor: (String) -> Unit,
     onOpenGenre: (String) -> Unit,
 ) {
-    // 解析全部在 remember 里一次性完成，且内部已做了异常兜底
-    val data = remember(entry.id, entry.metaJson, entry.actorsJson, entry.posterLocalPath, entry.fanartLocalPath) {
-        EntryDetailData.from(entry)
+    // 构造展示数据。传入的都是已结构化好的数据，不做任何 JSON 解析。
+    val data = remember(entry, actorRows, genreRows) {
+        EntryDetailData.from(entry, actorRows, genreRows)
     }
     val title = entry.title.ifBlank { entry.remoteFileName }
 
@@ -449,35 +453,45 @@ data class EntryDetailData(
     }
 
     companion object {
-        fun from(entry: MediaEntryEntity): EntryDetailData {
-            val meta = runCatching { parseMetaJsonSafe(entry.metaJson) }.getOrDefault(emptyMap())
-            val actors = runCatching { parseActorsSafe(entry.actorsJson) }.getOrDefault(emptyList())
-
+        /**
+         * 从**结构化数据**构造展示对象。
+         *
+         * 演员、类型来自关联表（EntryActorEntity / EntryGenreEntity），
+         * 其余字段直接读 MediaEntryEntity 的独立列 —— 不再解析任何 JSON。
+         */
+        fun from(
+            entry: MediaEntryEntity,
+            actorRows: List<EntryActorEntity>,
+            genreRows: List<EntryGenreEntity>,
+        ): EntryDetailData {
             val background = firstExisting(entry.fanartLocalPath, entry.posterLocalPath)
             val poster = firstExisting(entry.posterLocalPath)
 
-            // 类型单独拆出来，因为要渲染成可点击的 chip，而不是普通信息行
-            val genres = meta["genre"].orEmpty()
-                .split('/', '、', ',', '|')
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-
             val rows = buildList {
-                meta["director"]?.takeIf { it.isNotBlank() }?.let { add("导演" to it) }
-                meta["studio"]?.takeIf { it.isNotBlank() }?.let { add("制作" to it) }
-                meta["premiered"]?.takeIf { it.isNotBlank() }?.let { add("发行" to it) }
-                meta["num"]?.takeIf { it.isNotBlank() }?.let { add("番号" to it) }
+                entry.director.takeIf { it.isNotBlank() }?.let { add("导演" to it) }
+                entry.studio.takeIf { it.isNotBlank() }?.let { add("制作" to it) }
+                entry.premiered.takeIf { it.isNotBlank() }?.let { add("发行" to it) }
+                entry.num.takeIf { it.isNotBlank() }?.let { add("番号" to it) }
+                entry.mpaa.takeIf { it.isNotBlank() }?.let { add("分级" to it) }
+                entry.countryCode.takeIf { it.isNotBlank() }?.let { add("地区" to it) }
+                entry.seriesName.takeIf { it.isNotBlank() }?.let { add("系列" to it) }
             }
 
             return EntryDetailData(
                 backgroundPath = background,
                 posterPath = poster,
-                originalTitle = meta["originalTitle"].orEmpty(),
-                rating = meta["rating"]?.takeIf { it.isNotBlank() },
-                runtime = meta["runtime"]?.takeIf { it.isNotBlank() },
-                genres = genres,
+                originalTitle = entry.originalTitle,
+                rating = entry.rating?.let(::formatRating),
+                runtime = entry.runtimeMinutes?.takeIf { it > 0 }?.toString(),
+                genres = genreRows.map { it.genre },
                 infoRows = rows,
-                actors = actors,
+                actors = actorRows.map { a ->
+                    UiActor(
+                        name = a.name,
+                        role = a.role,
+                        avatarUrl = a.thumb.takeIf { isHttpUrl(it) },
+                    )
+                },
             )
         }
 
@@ -488,26 +502,9 @@ data class EntryDetailData(
     }
 }
 
-/**
- * 从 actorsJson 解析演员。
- *
- * 走 Moshi，**不再用正则** —— 之前这里用惰性匹配 + 可选组的正则，
- * 既不健壮也没必要。
- */
-private fun parseActorsSafe(json: String): List<UiActor> =
-    parseActorsJson(json)
-        .map { a ->
-            UiActor(
-                name = a.name,
-                role = a.role,
-                avatarUrl = a.thumb.takeIf { isHttpUrl(it) },
-            )
-        }
-        .filter { it.name.isNotBlank() }
-        .take(12)
-
-/** metaJson 解析，走 Moshi */
-private fun parseMetaJsonSafe(json: String): Map<String, String> = parseMetaJson(json)
+/** 8.0 显示为 "8"，8.5 显示为 "8.5" */
+private fun formatRating(value: Double): String =
+    if (value % 1.0 == 0.0) value.toInt().toString() else String.format("%.1f", value)
 
 private fun isHttpUrl(url: String): Boolean {
     val t = url.trim()

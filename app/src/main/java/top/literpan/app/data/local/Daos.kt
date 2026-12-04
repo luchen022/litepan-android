@@ -161,15 +161,100 @@ interface LibraryDao {
     @Query("SELECT * FROM media_entries WHERE libraryId = :libraryId ORDER BY addedAt DESC")
     suspend fun getEntries(libraryId: String): List<MediaEntryEntity>
 
-    /**
-     * 全部条目，用于「演员作品」「类型作品」这类跨库检索。
-     *
-     * actorsJson / metaJson 是 JSON 字段，SQL 无法直接匹配，
-     * 只能在内存里过滤 —— 所以这里一次取全量，交由上层筛选。
-     * 库里条数量级在千以内，一次加载可接受。
-     */
     @Query("SELECT * FROM media_entries ORDER BY addedAt DESC")
     suspend fun getAllEntries(): List<MediaEntryEntity>
+
+    // ---------------------------------------------------------------- 关联表
+
+    @Query("SELECT * FROM entry_actors WHERE entryId = :entryId ORDER BY `order` ASC")
+    suspend fun actorsOf(entryId: String): List<EntryActorEntity>
+
+    @Query("SELECT * FROM entry_genres WHERE entryId = :entryId")
+    suspend fun genresOf(entryId: String): List<EntryGenreEntity>
+
+    /**
+     * 按演员查所有作品 —— **走索引，不再全表扫描**。
+     *
+     * 名字用 COLLATE NOCASE 做大小写不敏感匹配：
+     * 西文名字常出现 "Tom Hanks" / "tom hanks" 混写。
+     */
+    @Query(
+        """
+        SELECT m.* FROM media_entries m
+        INNER JOIN entry_actors a ON a.entryId = m.id
+        WHERE a.name = :name COLLATE NOCASE
+        ORDER BY m.addedAt DESC
+        """
+    )
+    suspend fun entriesByActor(name: String): List<MediaEntryEntity>
+
+    /** 按类型查所有作品，同样走索引 */
+    @Query(
+        """
+        SELECT m.* FROM media_entries m
+        INNER JOIN entry_genres g ON g.entryId = m.id
+        WHERE g.genre = :genre COLLATE NOCASE
+        ORDER BY m.addedAt DESC
+        """
+    )
+    suspend fun entriesByGenre(genre: String): List<MediaEntryEntity>
+
+    /** 某个类型下有多少作品 */
+    @Query("SELECT COUNT(*) FROM entry_genres WHERE genre = :genre COLLATE NOCASE")
+    suspend fun countByGenre(genre: String): Int
+
+    /** 所有类型标签及数量，可用于「标签云」或筛选 */
+    @Query(
+        """
+        SELECT genre, COUNT(*) AS count FROM entry_genres
+        GROUP BY genre COLLATE NOCASE
+        ORDER BY count DESC
+        """
+    )
+    suspend fun allGenres(): List<GenreCount>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertActors(actors: List<EntryActorEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGenres(genres: List<EntryGenreEntity>)
+
+    @Query("DELETE FROM entry_actors WHERE entryId = :entryId")
+    suspend fun deleteActorsOf(entryId: String)
+
+    @Query("DELETE FROM entry_genres WHERE entryId = :entryId")
+    suspend fun deleteGenresOf(entryId: String)
+
+    /** 删除条目时连带清掉关联数据，否则会留下孤儿行 */
+    @Query("DELETE FROM entry_actors WHERE entryId IN (SELECT id FROM media_entries WHERE libraryId = :libraryId)")
+    suspend fun deleteActorsOfLibrary(libraryId: String)
+
+    @Query("DELETE FROM entry_genres WHERE entryId IN (SELECT id FROM media_entries WHERE libraryId = :libraryId)")
+    suspend fun deleteGenresOfLibrary(libraryId: String)
+
+    /**
+     * 演员名字列表，用于「全部演员」页或搜索建议。
+     */
+    @Query(
+        """
+        SELECT a.name, COUNT(*) AS count FROM entry_actors a
+        GROUP BY a.name COLLATE NOCASE
+        ORDER BY count DESC
+        """
+    )
+    suspend fun allActors(): List<ActorCount>
+
+    /**
+     * 旧数据迁移用：查出所有还带着 actorsJson / metaJson 的条目。
+     */
+    @Query(
+        """
+        SELECT * FROM media_entries
+        WHERE (actorsJson != '[]' AND actorsJson != '')
+           OR (metaJson != '{}' AND metaJson != '')
+        """
+    )
+    suspend fun entriesWithLegacyJson(): List<MediaEntryEntity>
 
     /**
      * 库内搜索。关键词匹配标题、原始文件名、简介，空关键词返回全部。
@@ -243,15 +328,19 @@ interface LibraryDao {
     fun observeUnconfiguredCount(libraryId: String): Flow<Int>
 
     /**
-     * 找出本地已有 NFO 文件、但额外信息（metaJson）还是空的条目。
+     * 找出本地已有 NFO 文件、但结构化字段（评分/导演/演员）为空的条目。
      * 用于新版本上线后一次性本地重解析，不需要重新下载。
      */
     @Query(
         """
-        SELECT * FROM media_entries
-        WHERE nfoLocalPath IS NOT NULL
-          AND nfoLocalPath != ''
-          AND (metaJson = '{}' OR metaJson = '' OR actorsJson = '[]' OR actorsJson = '')
+        SELECT m.* FROM media_entries m
+        WHERE m.nfoLocalPath IS NOT NULL
+          AND m.nfoLocalPath != ''
+          AND (
+            m.rating IS NULL
+            AND m.director = ''
+            AND NOT EXISTS (SELECT 1 FROM entry_actors a WHERE a.entryId = m.id)
+          )
         """
     )
     suspend fun entriesNeedingNfoReparse(): List<MediaEntryEntity>

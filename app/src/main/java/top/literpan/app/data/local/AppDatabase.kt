@@ -14,8 +14,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DirMetaEntity::class,
         LibraryEntity::class,
         MediaEntryEntity::class,
+        EntryActorEntity::class,
+        EntryGenreEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -52,6 +54,59 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v4 -> v5：把演员 / 类型从 JSON 字段拆成关联表，并给评分等字段加独立列。
+         *
+         * 只做结构变更，不做数据搬迁 —— SQL 里解析 JSON 不可靠，
+         * 实际回填由 [LegacyMetaMigrator] 在启动时用 Kotlin 完成，幂等可重跑。
+         */
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 结构化字段
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN originalTitle TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN rating REAL")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN runtimeMinutes INTEGER")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN director TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN premiered TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN studio TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN num TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN countryCode TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN mpaa TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN trailer TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN seriesName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN setName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN tagline TEXT NOT NULL DEFAULT ''")
+
+                // 关联表
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `entry_actors` (
+                        `entryId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `role` TEXT NOT NULL DEFAULT '',
+                        `thumb` TEXT NOT NULL DEFAULT '',
+                        `order` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`entryId`, `name`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_entry_actors_name` ON `entry_actors` (`name`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_entry_actors_entryId` ON `entry_actors` (`entryId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `entry_genres` (
+                        `entryId` TEXT NOT NULL,
+                        `genre` TEXT NOT NULL,
+                        PRIMARY KEY(`entryId`, `genre`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_entry_genres_genre` ON `entry_genres` (`genre`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_entry_genres_entryId` ON `entry_genres` (`entryId`)")
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -63,7 +118,7 @@ abstract class AppDatabase : RoomDatabase() {
                     "literpan.db"
                 )
                     // 1 -> 2：新增 fanart / thumb 本地路径，普通 ALTER 即可，不丢数据
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     // 仅当降级（装了旧版本）时才破坏性回退
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()

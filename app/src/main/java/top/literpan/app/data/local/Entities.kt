@@ -110,12 +110,34 @@ data class MediaEntryEntity(
     val fanartRemoteId: String? = null,
     val thumbRemoteId: String? = null,
     val title: String = "",
+    /** 原名（NFO originaltitle），与 title 不同时详情页展示 */
+    val originalTitle: String = "",
     val year: Int? = null,
     val plot: String = "",
-    val actorsJson: String = "[]",
-    /** NFO 额外字段（原名/评分/时长/导演/类型/发行日期等），JSON 存 */
-    val metaJson: String = "{}",
+    /** 评分。用 REAL 存，才能按分数排序（原先是 JSON 里的字符串，排不了） */
+    val rating: Double? = null,
+    val runtimeMinutes: Int? = null,
+    val director: String = "",
+    /** 发行日期，保留 NFO 原始字符串（如 2020-01-18） */
+    val premiered: String = "",
+    val studio: String = "",
+    /** 番号 / 编号（NFO num） */
+    val num: String = "",
+    val countryCode: String = "",
+    val mpaa: String = "",
+    val trailer: String = "",
+    val seriesName: String = "",
+    val setName: String = "",
+    val tagline: String = "",
     val tmdbId: String? = null,
+    /**
+     * 遗留字段：NFO 演员与额外信息曾经以 JSON 形式存在这两列里。
+     *
+     * 已迁移到 [EntryActorEntity] / [EntryGenreEntity] / 上面的独立列。
+     * **新代码不要再读写这两列**，只保留给旧数据回填使用。
+     */
+    val actorsJson: String = "[]",
+    val metaJson: String = "{}",
     val addedAt: Long = System.currentTimeMillis(),
     val lastVerifiedAt: Long = 0L,
     val stale: Boolean = false,
@@ -129,3 +151,57 @@ data class MediaEntryEntity(
         const val META_NFO = "nfo"
     }
 }
+
+/**
+ * 条目与演员的关联。
+ *
+ * 之前演员塞在 MediaEntryEntity.actorsJson 里，导致：
+ * - **无法按演员查作品**：只能把全库条目读进内存再过滤
+ * - 无法建索引，条目越多越慢
+ *
+ * 现在拆成独立表，按 name 直接建索引，能走 SQL 查询。
+ * 一个条目可以有多个演员，一个演员也可以关联多个条目。
+ */
+@Entity(
+    tableName = "entry_actors",
+    primaryKeys = ["entryId", "name"],
+    indices = [Index("name"), Index("entryId")],
+)
+data class EntryActorEntity(
+    val entryId: String,
+    val name: String,
+    /** 饰演角色 */
+    val role: String = "",
+    /** 头像地址（远程 URL） */
+    val thumb: String = "",
+    /** 排列顺序（NFO actor/order），越小越靠前 */
+    val order: Int = 0,
+)
+
+/**
+ * 条目与类型标签的关联。
+ *
+ * 同理，genre 原先存成 "动作/剧情" 这样的复合串，
+ * 拆成独立行之后可以直接按标签查、也能统计热门标签。
+ */
+@Entity(
+    tableName = "entry_genres",
+    primaryKeys = ["entryId", "genre"],
+    indices = [Index("genre"), Index("entryId")],
+)
+data class EntryGenreEntity(
+    val entryId: String,
+    val genre: String,
+)
+
+/** 类型标签及其作品数，用于标签筛选与热门统计 */
+data class GenreCount(
+    val genre: String,
+    val count: Int,
+)
+
+/** 演员及其作品数 */
+data class ActorCount(
+    val name: String,
+    val count: Int,
+)

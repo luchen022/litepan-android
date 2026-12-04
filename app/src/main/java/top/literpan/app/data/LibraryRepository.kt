@@ -6,6 +6,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import top.literpan.app.data.local.AppDatabase
 import top.literpan.app.data.local.LibraryEntity
+import top.literpan.app.data.local.EntryActorEntity
+import top.literpan.app.data.local.EntryGenreEntity
+import top.literpan.app.data.local.GenreCount
+import top.literpan.app.data.local.ActorCount
 import top.literpan.app.data.local.MediaEntryEntity
 import top.literpan.app.data.local.MediaEntryEntity.Companion.META_NFO
 import top.literpan.app.data.local.MediaEntryEntity.Companion.META_NONE
@@ -39,41 +43,40 @@ class LibraryRepository(
     fun observeEntries(libraryId: String): Flow<List<MediaEntryEntity>> =
         db.libraryDao().observeEntries(libraryId)
 
-    /** 全部条目（跨库），用于演员/类型检索 */
+    /** 全部条目（跨库） */
     suspend fun allEntries(): List<MediaEntryEntity> = db.libraryDao().getAllEntries()
+
+    /** 某条目的演员（按 order 排序） */
+    suspend fun actorsOf(entryId: String): List<EntryActorEntity> =
+        db.libraryDao().actorsOf(entryId)
+
+    /** 某条目的类型标签 */
+    suspend fun genresOf(entryId: String): List<EntryGenreEntity> =
+        db.libraryDao().genresOf(entryId)
+
+    /** 全部类型及作品数 */
+    suspend fun allGenres(): List<GenreCount> = db.libraryDao().allGenres()
+
+    /** 全部演员及作品数 */
+    suspend fun allActors(): List<ActorCount> = db.libraryDao().allActors()
 
     /**
      * 按演员名查所有作品（跨库）。
      *
-     * 演员存在 actorsJson 里，SQL 匹配不了，只能全量取出后内存过滤。
-     * 名字必须完全相等 —— 模糊匹配会把「张三」和「张三丰」混在一起。
+     * 走 entry_actors 关联表 + 索引，不再全量扫描内存过滤。
      */
-    suspend fun entriesByActor(actorName: String): List<MediaEntryEntity> {
-        if (actorName.isBlank()) return emptyList()
-        return allEntries().filter { entry ->
-            parseActorsJson(entry.actorsJson).any { it.name == actorName }
-        }
-    }
+    suspend fun entriesByActor(actorName: String): List<MediaEntryEntity> =
+        if (actorName.isBlank()) emptyList() else db.libraryDao().entriesByActor(actorName)
 
     /**
      * 按类型查所有作品（跨库）。
      *
-     * 类型存在 metaJson["genre"]，可能是 "动作/剧情" 这样的复合串，
-     * 按 `/` 拆分后逐个比对。
+     * 走 entry_genres 关联表 + 索引。
      */
-    suspend fun entriesByGenre(genre: String): List<MediaEntryEntity> {
-        if (genre.isBlank()) return emptyList()
-        return allEntries().filter { entry ->
-            val genres = parseMetaJson(entry.metaJson)["genre"].orEmpty()
-            splitGenres(genres).any { it.equals(genre, ignoreCase = true) }
-        }
-    }
+    suspend fun entriesByGenre(genre: String): List<MediaEntryEntity> =
+        if (genre.isBlank()) emptyList() else db.libraryDao().entriesByGenre(genre)
 
-    /** "动作/剧情/科幻" -> ["动作","剧情","科幻"] */
-    private fun splitGenres(raw: String): List<String> =
-        raw.split('/', '、', ',', '|')
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
+
 
     suspend fun libraries(): List<LibraryEntity> = db.libraryDao().getAll()
 
@@ -140,6 +143,9 @@ class LibraryRepository(
         }
 
     suspend fun deleteLibrary(libraryId: String) = withContext(Dispatchers.IO) {
+        // 关联表按 entryId 关联，必须在删条目之前清理
+        db.libraryDao().deleteActorsOfLibrary(libraryId)
+        db.libraryDao().deleteGenresOfLibrary(libraryId)
         db.libraryDao().deleteEntriesOfLibrary(libraryId)
         db.libraryDao().delete(libraryId)
         runCatching { File(root, libraryId).deleteRecursively() }
@@ -241,7 +247,7 @@ class LibraryRepository(
     }
 
     /**
-     * 一次性本地重解析：本地已有 meta.nfo 但 metaJson 还是空的条目。
+     * 一次性本地重解析：本地已有 meta.nfo 但结构化字段为空的条目。
      *
      * 适用于升级后新增字段的场景 —— 文件已经在本地，不需要重新下载，
      * 直接用新解析器重读一遍即可。启动时跑一次，幂等。
@@ -340,6 +346,9 @@ class LibraryRepository(
         }
 
     suspend fun deleteEntry(entryId: String) = withContext(Dispatchers.IO) {
+        // 先清关联数据，避免留下孤儿行
+        db.libraryDao().deleteActorsOf(entryId)
+        db.libraryDao().deleteGenresOf(entryId)
         val entry = db.libraryDao().getEntry(entryId) ?: return@withContext
         db.libraryDao().deleteEntry(entryId)
         runCatching { entryDir(entry.libraryId, entryId).deleteRecursively() }
@@ -574,6 +583,12 @@ class LibraryRepository(
         db.libraryDao().updateProgress(entryId, positionMs)
     }
 
+    /**
+     * 把 NFO 解析结果写入数据库。
+     *
+     * 所有字段都落到**结构化列**，演员和类型写进关联表 ——
+     * 不再塞 JSON，这样才能建索引、按演员/类型做 SQL 查询。
+     */
     private suspend fun applyNfo(
         entry: MediaEntryEntity,
         parsed: NfoData,
@@ -581,7 +596,13 @@ class LibraryRepository(
         episode: Int? = entry.episode,
         nfoRemoteId: String? = entry.nfoRemoteId,
     ) {
-        db.libraryDao().upsertEntry(
+        val dao = db.libraryDao()
+        val genres = parsed.extra["genre"].orEmpty()
+            .split('/', '、', ',', '|')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+
+        dao.upsertEntry(
             entry.copy(
                 metaState = META_NFO,
                 nfoRemoteId = nfoRemoteId,
@@ -592,16 +613,54 @@ class LibraryRepository(
                         else -> MEDIA_UNKNOWN
                     }
                 },
-                title = parsed.title.ifBlank { entry.title.ifBlank { MediaFormats.titleFromFileName(entry.remoteFileName) } },
+                title = parsed.title.ifBlank {
+                    entry.title.ifBlank { MediaFormats.titleFromFileName(entry.remoteFileName) }
+                },
+                originalTitle = parsed.originalTitle,
                 year = parsed.year,
                 plot = parsed.plot,
-                actorsJson = parsed.actorsJson,
-                metaJson = parsed.extra.toJson(),
+                rating = parsed.extra["rating"]?.toDoubleOrNull(),
+                runtimeMinutes = parsed.extra["runtime"]?.toIntOrNull(),
+                director = parsed.extra["director"].orEmpty(),
+                premiered = parsed.extra["premiered"].orEmpty(),
+                studio = parsed.extra["studio"].orEmpty(),
+                num = parsed.extra["num"].orEmpty(),
+                countryCode = parsed.extra["countryCode"].orEmpty(),
+                mpaa = parsed.extra["mpaa"].orEmpty(),
+                trailer = parsed.extra["trailer"].orEmpty(),
+                seriesName = parsed.extra["series"].orEmpty(),
+                setName = parsed.extra["set"].orEmpty(),
+                tagline = parsed.extra["tagline"].orEmpty(),
                 tmdbId = parsed.tmdbId,
                 season = season,
                 episode = episode,
+                // 结构化数据已经落库，遗留 JSON 列不再写入
+                actorsJson = "[]",
+                metaJson = "{}",
             )
         )
+
+        // 演员：先清后插，避免重解析后残留旧演员
+        dao.deleteActorsOf(entry.id)
+        if (parsed.actors.isNotEmpty()) {
+            dao.upsertActors(
+                parsed.actors.mapIndexed { index, a ->
+                    EntryActorEntity(
+                        entryId = entry.id,
+                        name = a.name,
+                        role = a.role,
+                        thumb = a.thumb,
+                        order = index,
+                    )
+                }
+            )
+        }
+
+        // 类型
+        dao.deleteGenresOf(entry.id)
+        if (genres.isNotEmpty()) {
+            dao.upsertGenres(genres.distinct().map { EntryGenreEntity(entry.id, it) })
+        }
     }
 
     fun entryDir(libraryId: String, entryId: String): File =

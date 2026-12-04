@@ -79,6 +79,8 @@ fun LibraryScreen(
     val onlyWithMeta by vm.searchOnlyWithMeta.collectAsStateWithLifecycle()
     val managerOpen by vm.managerOpen.collectAsStateWithLifecycle()
     val workFilter by vm.workFilter.collectAsStateWithLifecycle()
+    val detailActors by vm.detailActors.collectAsStateWithLifecycle()
+    val detailGenres by vm.detailGenres.collectAsStateWithLifecycle()
 
     val snackbar = remember { SnackbarHostState() }
     var showCreate by remember { mutableStateOf(false) }
@@ -237,7 +239,13 @@ fun LibraryScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(entries, key = { it.id }) { entry ->
-                            EntryCard(entry = entry, onClick = { detailEntry = entry })
+                            EntryCard(
+                                entry = entry,
+                                onClick = {
+                                    detailEntry = entry
+                                    vm.loadDetailRelations(entry.id)
+                                },
+                            )
                         }
                     }
                 }
@@ -306,7 +314,12 @@ fun LibraryScreen(
             val latest = entries.firstOrNull { it.id == entry.id } ?: entry
             EntryDetailScreen(
                 entry = latest,
-                onBack = { detailEntry = null },
+                actorRows = detailActors,
+                genreRows = detailGenres,
+                onBack = {
+                    detailEntry = null
+                    vm.clearDetailRelations()
+                },
                 onPlay = {
                     detailEntry = null
                     onPlayEntry(entry.id, entry.title.ifBlank { entry.remoteFileName })
@@ -332,6 +345,7 @@ fun LibraryScreen(
                 onOpenEntry = { entry ->
                     vm.closeWorks()
                     detailEntry = entry
+                    vm.loadDetailRelations(entry.id)
                 },
             )
         }

@@ -16,7 +16,7 @@ class EntrySorterTest {
     private fun entry(
         id: String,
         title: String,
-        rating: String? = null,
+        rating: Double? = null,
         year: Int? = null,
         addedAt: Long = 0L,
     ): MediaEntryEntity = MediaEntryEntity(
@@ -29,17 +29,17 @@ class EntrySorterTest {
         remoteSize = 0,
         title = title,
         year = year,
-        metaJson = if (rating != null) """{"rating":"$rating"}""" else "{}",
+        rating = rating,
         addedAt = addedAt,
     )
 
     @Test
     fun `评分降序，无评分排最后`() {
         val list = listOf(
-            entry("a", "A", rating = "7.2"),
+            entry("a", "A", rating = 7.2),
             entry("b", "B", rating = null),
-            entry("c", "C", rating = "9.1"),
-            entry("d", "D", rating = "8.5"),
+            entry("c", "C", rating = 9.1),
+            entry("d", "D", rating = 8.5),
         )
         val sorted = EntrySorter.sort(list, SortMode.RATING)
         assertEquals(listOf("c", "d", "a", "b"), sorted.map { it.id })
@@ -94,20 +94,16 @@ class EntrySorterTest {
     }
 
     @Test
-    fun `评分解析支持多种写法`() {
-        assertEquals(8.1, EntrySorter.ratingOf(entry("x", "X", rating = "8.1"))!!, 0.001)
-        assertEquals(8.0, EntrySorter.ratingOf(entry("x", "X", rating = "8"))!!, 0.001)
-        // 带后缀
-        assertEquals(7.5, EntrySorter.ratingOf(entry("x", "X", rating = "7.5分"))!!, 0.001)
-        assertEquals(9.0, EntrySorter.ratingOf(entry("x", "X", rating = "9.0/10"))!!, 0.001)
+    fun `评分直接读独立列`() {
+        assertEquals(8.1, EntrySorter.ratingOf(entry("x", "X", rating = 8.1))!!, 0.001)
+        assertEquals(9.0, EntrySorter.ratingOf(entry("x", "X", rating = 9.0))!!, 0.001)
+        assertEquals(0.0, EntrySorter.ratingOf(entry("x", "X", rating = 0.0))!!, 0.001)
     }
 
     @Test
     fun `无评分返回 null 而不是 0`() {
-        // 返回 0 会让无评分的条目混进低分区，必须区分「没评分」和「0 分」
+        // 0 分和「没评分」语义不同，不能混为一谈
         assertNull(EntrySorter.ratingOf(entry("x", "X")))
-        assertNull(EntrySorter.ratingOf(entry("x", "X", rating = "")))
-        assertNull(EntrySorter.ratingOf(entry("x", "X", rating = "暂无")))
     }
 
     @Test
@@ -140,9 +136,9 @@ class EntrySorterTest {
     @Test
     fun `四种排序方式都能跑通不抛异常`() {
         val list = listOf(
-            entry("a", "A", rating = "7.0", year = 2020, addedAt = 1),
+            entry("a", "A", rating = 7.0, year = 2020, addedAt = 1),
             entry("b", "B"),
-            entry("c", "C", rating = "9.0", year = 2022, addedAt = 3),
+            entry("c", "C", rating = 9.0, year = 2022, addedAt = 3),
         )
         SortMode.entries.forEach { mode ->
             val result = EntrySorter.sort(list, mode)
