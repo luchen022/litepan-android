@@ -39,6 +39,42 @@ class LibraryRepository(
     fun observeEntries(libraryId: String): Flow<List<MediaEntryEntity>> =
         db.libraryDao().observeEntries(libraryId)
 
+    /** 全部条目（跨库），用于演员/类型检索 */
+    suspend fun allEntries(): List<MediaEntryEntity> = db.libraryDao().getAllEntries()
+
+    /**
+     * 按演员名查所有作品（跨库）。
+     *
+     * 演员存在 actorsJson 里，SQL 匹配不了，只能全量取出后内存过滤。
+     * 名字必须完全相等 —— 模糊匹配会把「张三」和「张三丰」混在一起。
+     */
+    suspend fun entriesByActor(actorName: String): List<MediaEntryEntity> {
+        if (actorName.isBlank()) return emptyList()
+        return allEntries().filter { entry ->
+            parseActorsJson(entry.actorsJson).any { it.name == actorName }
+        }
+    }
+
+    /**
+     * 按类型查所有作品（跨库）。
+     *
+     * 类型存在 metaJson["genre"]，可能是 "动作/剧情" 这样的复合串，
+     * 按 `/` 拆分后逐个比对。
+     */
+    suspend fun entriesByGenre(genre: String): List<MediaEntryEntity> {
+        if (genre.isBlank()) return emptyList()
+        return allEntries().filter { entry ->
+            val genres = parseMetaJson(entry.metaJson)["genre"].orEmpty()
+            splitGenres(genres).any { it.equals(genre, ignoreCase = true) }
+        }
+    }
+
+    /** "动作/剧情/科幻" -> ["动作","剧情","科幻"] */
+    private fun splitGenres(raw: String): List<String> =
+        raw.split('/', '、', ',', '|')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+
     suspend fun libraries(): List<LibraryEntity> = db.libraryDao().getAll()
 
     suspend fun library(id: String): LibraryEntity? = db.libraryDao().get(id)

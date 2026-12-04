@@ -78,6 +78,7 @@ fun LibraryScreen(
     val query by vm.query.collectAsStateWithLifecycle()
     val onlyWithMeta by vm.searchOnlyWithMeta.collectAsStateWithLifecycle()
     val managerOpen by vm.managerOpen.collectAsStateWithLifecycle()
+    val workFilter by vm.workFilter.collectAsStateWithLifecycle()
 
     val snackbar = remember { SnackbarHostState() }
     var showCreate by remember { mutableStateOf(false) }
@@ -97,12 +98,13 @@ fun LibraryScreen(
      * 用户丢失整个浏览位置。
      */
     val hasOverlay = detailEntry != null || showEditFor != null || pickerOpen ||
-        managerOpen || showCreate || showLibraryMenu || showSearch
+        managerOpen || showCreate || showLibraryMenu || showSearch || workFilter != null
     BackHandler(enabled = hasOverlay) {
         // 由内到外逐层关闭，一次只关一层
         when {
             showEditFor != null -> showEditFor = null
             detailEntry != null -> detailEntry = null
+            workFilter != null -> vm.closeWorks()
             showLibraryMenu -> showLibraryMenu = false
             showCreate -> showCreate = false
             pickerOpen -> vm.closePicker()
@@ -311,6 +313,26 @@ fun LibraryScreen(
                 },
                 onEdit = { showEditFor = entry },
                 onReparseNfo = { vm.reparseNfo(entry.id) },
+                onOpenActor = { name ->
+                    detailEntry = null
+                    vm.openActorWorks(name)
+                },
+                onOpenGenre = { genre ->
+                    detailEntry = null
+                    vm.openGenreWorks(genre)
+                },
+            )
+        }
+
+        // 演员 / 类型作品页 —— 放在 Box 内作为全屏覆盖层
+        if (workFilter != null) {
+            WorkListScreen(
+                vm = vm,
+                onBack = { vm.closeWorks() },
+                onOpenEntry = { entry ->
+                    vm.closeWorks()
+                    detailEntry = entry
+                },
             )
         }
     }

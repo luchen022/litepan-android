@@ -1,6 +1,7 @@
 package top.literpan.app.ui.library
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
@@ -67,6 +69,8 @@ fun EntryDetailScreen(
     onPlay: () -> Unit,
     onEdit: () -> Unit,
     onReparseNfo: () -> Unit,
+    onOpenActor: (String) -> Unit,
+    onOpenGenre: (String) -> Unit,
 ) {
     // 解析全部在 remember 里一次性完成，且内部已做了异常兜底
     val data = remember(entry.id, entry.metaJson, entry.actorsJson, entry.posterLocalPath, entry.fanartLocalPath) {
@@ -213,6 +217,31 @@ fun EntryDetailScreen(
 
             Spacer(Modifier.height(22.dp))
 
+            // 类型标签：可点进同类作品
+            if (data.genres.isNotEmpty()) {
+                SectionLabel("类型")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    data.genres.take(4).forEach { genre ->
+                        Surface(
+                            color = Color.White.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.clickable { onOpenGenre(genre) },
+                        ) {
+                            Text(
+                                genre,
+                                color = Color.White.copy(alpha = 0.9f),
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+
             // 信息表
             if (data.infoRows.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -252,7 +281,13 @@ fun EntryDetailScreen(
                 SectionLabel("演职人员")
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     data.actors.forEach { actor ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenActor(actor.name) }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             ActorAvatar(actor)
                             Spacer(Modifier.width(10.dp))
                             Column {
@@ -270,6 +305,13 @@ fun EntryDetailScreen(
                                     )
                                 }
                             }
+                            Spacer(Modifier.weight(1f))
+                            Icon(
+                                Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.35f),
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                     }
                 }
@@ -390,6 +432,8 @@ data class EntryDetailData(
     val originalTitle: String,
     val rating: String?,
     val runtime: String?,
+    /** 类型标签，每个可点进「同类作品」 */
+    val genres: List<String>,
     val infoRows: List<Pair<String, String>>,
     val actors: List<UiActor>,
 ) {
@@ -412,8 +456,13 @@ data class EntryDetailData(
             val background = firstExisting(entry.fanartLocalPath, entry.posterLocalPath)
             val poster = firstExisting(entry.posterLocalPath)
 
+            // 类型单独拆出来，因为要渲染成可点击的 chip，而不是普通信息行
+            val genres = meta["genre"].orEmpty()
+                .split('/', '、', ',', '|')
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+
             val rows = buildList {
-                meta["genre"]?.takeIf { it.isNotBlank() }?.let { add("类型" to it) }
                 meta["director"]?.takeIf { it.isNotBlank() }?.let { add("导演" to it) }
                 meta["studio"]?.takeIf { it.isNotBlank() }?.let { add("制作" to it) }
                 meta["premiered"]?.takeIf { it.isNotBlank() }?.let { add("发行" to it) }
@@ -426,6 +475,7 @@ data class EntryDetailData(
                 originalTitle = meta["originalTitle"].orEmpty(),
                 rating = meta["rating"]?.takeIf { it.isNotBlank() },
                 runtime = meta["runtime"]?.takeIf { it.isNotBlank() },
+                genres = genres,
                 infoRows = rows,
                 actors = actors,
             )

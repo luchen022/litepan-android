@@ -18,6 +18,8 @@ import top.literpan.app.AppContainer
 import top.literpan.app.data.ArtifactSet
 import top.literpan.app.data.InboundFile
 import top.literpan.app.data.local.AccountEntity
+import top.literpan.app.domain.SortMode
+import top.literpan.app.domain.EntrySorter
 import top.literpan.app.data.local.LibraryEntity
 import top.literpan.app.data.task.TaskKind
 import top.literpan.app.data.task.buildInboundFiles
@@ -48,6 +50,28 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _entries = MutableStateFlow<List<MediaEntryEntity>>(emptyList())
     val entries: StateFlow<List<MediaEntryEntity>> = _entries.asStateFlow()
+
+    // ---------------------------------------------------------- 作品检索页
+
+    /** 当前正在查看关联作品的筛选条件，null 表示没打开 */
+    private val _workFilter = MutableStateFlow<WorkFilter?>(null)
+    val workFilter: StateFlow<WorkFilter?> = _workFilter.asStateFlow()
+
+    /** 检索结果（未排序的原始列表） */
+    private val _workResults = MutableStateFlow<List<MediaEntryEntity>>(emptyList())
+    val workResults: StateFlow<List<MediaEntryEntity>> = _workResults.asStateFlow()
+
+    private val _workLoading = MutableStateFlow(false)
+    val workLoading: StateFlow<Boolean> = _workLoading.asStateFlow()
+
+    private val _workSort = MutableStateFlow(SortMode.RATING)
+    val workSort: StateFlow<SortMode> = _workSort.asStateFlow()
+
+    /** 当前已排序的展示列表 */
+    val sortedWorkResults: StateFlow<List<MediaEntryEntity>> =
+        combine(_workResults, _workSort) { results, sort ->
+            EntrySorter.sort(results, sort)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /** 搜索关键词。非空时列表切到搜索结果，空则显示本库全部条目 */
     private val _query = MutableStateFlow("")
@@ -412,6 +436,53 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         refreshManagerStats(lib.id)
     }
 
+    // ---------------------------------------------------------- 演员 / 类型作品页
+
+    /**
+     * 打开「某演员 / 某类型的全部作品」。
+     *
+     * 跨库检索：同一个演员可能散落在多个影视库里。
+     * 结果是内存过滤，量大时会有短暂延迟，所以给了 loading 状态。
+     */
+    fun openActorWorks(actorName: String) {
+        if (actorName.isBlank()) return
+        _workFilter.value = WorkFilter.Actor(actorName)
+        loadWorks(WorkFilter.Actor(actorName))
+    }
+
+    fun openGenreWorks(genre: String) {
+        if (genre.isBlank()) return
+        _workFilter.value = WorkFilter.Genre(genre)
+        loadWorks(WorkFilter.Genre(genre))
+    }
+
+    private fun loadWorks(filter: WorkFilter) {
+        viewModelScope.launch {
+            _workLoading.value = true
+            runCatching {
+                when (filter) {
+                    is WorkFilter.Actor -> repo.entriesByActor(filter.name)
+                    is WorkFilter.Genre -> repo.entriesByGenre(filter.name)
+                }
+            }.onSuccess {
+                _workResults.value = it
+            }.onFailure {
+                _workResults.value = emptyList()
+                _message.value = "检索失败：${it.message}"
+            }
+            _workLoading.value = false
+        }
+    }
+
+    fun closeWorks() {
+        _workFilter.value = null
+        _workResults.value = emptyList()
+    }
+
+    fun setWorkSort(mode: SortMode) {
+        _workSort.value = mode
+    }
+
     fun closeManager() {
         _managerOpen.value = false
         _managerItems.value = emptyList()
@@ -654,3 +725,9 @@ data class ManagerStats(
     /** 当前目录下的网盘项目数 */
     val remoteItemCount: Int,
 )
+
+/** 作品检索条件 */
+sealed class WorkFilter(val label: String) {
+    data class Actor(val name: String) : WorkFilter(name)
+    data class Genre(val name: String) : WorkFilter(name)
+}

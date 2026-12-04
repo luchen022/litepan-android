@@ -162,6 +162,16 @@ interface LibraryDao {
     suspend fun getEntries(libraryId: String): List<MediaEntryEntity>
 
     /**
+     * 全部条目，用于「演员作品」「类型作品」这类跨库检索。
+     *
+     * actorsJson / metaJson 是 JSON 字段，SQL 无法直接匹配，
+     * 只能在内存里过滤 —— 所以这里一次取全量，交由上层筛选。
+     * 库里条数量级在千以内，一次加载可接受。
+     */
+    @Query("SELECT * FROM media_entries ORDER BY addedAt DESC")
+    suspend fun getAllEntries(): List<MediaEntryEntity>
+
+    /**
      * 库内搜索。关键词匹配标题、原始文件名、简介，空关键词返回全部。
      * 用 LIKE 做本地过滤，不打网络 —— 库里条目数量有限，足够快。
      */
