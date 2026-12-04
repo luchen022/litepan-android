@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -91,12 +92,15 @@ fun EntryDetailScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
+                    // 上方轻、下方重：顶部能看到背景图，底部保证文字可读
                     Brush.verticalGradient(
                         colors = listOf(
-                            Color.Black.copy(alpha = 0.55f),
-                            Color.Black.copy(alpha = 0.82f),
-                            Color.Black.copy(alpha = 0.95f),
-                        )
+                            Color.Black.copy(alpha = 0.30f),
+                            Color.Black.copy(alpha = 0.70f),
+                            Color.Black.copy(alpha = 0.94f),
+                        ),
+                        startY = 0f,
+                        endY = 1600f,
                     )
                 )
         )
@@ -109,6 +113,9 @@ fun EntryDetailScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                // MainActivity 开了 enableEdgeToEdge，详情页是全屏覆盖层，
+                // 必须自己避让状态栏，否则标题会被状态栏压住。
+                .statusBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(top = 8.dp, bottom = 24.dp)

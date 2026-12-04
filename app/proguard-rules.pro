@@ -63,16 +63,13 @@
 -dontwarn net.sf.kxml.**
 
 # ----- Coil -----
-# Coil 用反射构造 ImageLoader 与部分 fetcher
--keep class coil.** { *; }
--keepclassmembers class coil.** { *; }
+# 只需要保住 ImageLoader 与 fetcher 的动态加载，不必整个包 keep
 -dontwarn coil.**
-
-# ----- Compose 运行时 -----
-# Compose 通过反射查找 Composable 相关的元数据
--keepclassmembers class androidx.compose.** { *; }
--dontwarn androidx.compose.**
+-keep class coil.ImageLoader { *; }
+-keep class coil.util.** { *; }
+-keepclassmembers class coil.** {
+    public <init>(...);
+}
 
 # ----- Room 生成类 -----
 -keep class top.literpan.app.data.local.*_Impl { *; }
--keepclassmembers class top.literpan.app.data.local.** { *; }
