@@ -1,5 +1,6 @@
 package top.literpan.app.ui.library
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -52,5 +53,42 @@ class FolderSelectionTest {
         // 防御性：数据异常时不要让圆点落进「部分选中」的诡异状态
         val stat = FolderSelection(total = 2, selected = 3)
         assertTrue(stat.allSelected)
+    }
+
+    @Test
+    fun `已入库但本次没勾，仍算有内容`() {
+        // 这是用户反馈的核心问题：入库过的文件夹不能显示成空心
+        val stat = FolderSelection(total = 0, selected = 0, ingested = 3)
+        assertTrue("已入库就该显示有内容", stat.hasContent)
+        assertFalse("但本次一个都没勾", stat.selected > 0)
+        assertFalse(stat.allSelected)
+    }
+
+    @Test
+    fun `已入库且本次也勾了，算有内容`() {
+        val stat = FolderSelection(total = 5, selected = 2, ingested = 3)
+        assertTrue(stat.hasContent)
+        assertFalse(stat.allSelected)
+    }
+
+    @Test
+    fun `库里没有且本次没勾，才是空`() {
+        val stat = FolderSelection(total = 0, selected = 0, ingested = 0)
+        assertFalse(stat.hasContent)
+        assertTrue(stat.isEmpty)
+    }
+
+    @Test
+    fun `已入库数量不影响全选判定`() {
+        // 全选只看本次勾选比例，跟库里已有多少无关
+        val full = FolderSelection(total = 4, selected = 4, ingested = 9)
+        assertTrue(full.allSelected)
+    }
+
+    @Test
+    fun `ingested 默认为 0 兼容旧调用`() {
+        val stat = FolderSelection(total = 2, selected = 1)
+        assertEquals(0, stat.ingested)
+        assertTrue(stat.hasContent)
     }
 }

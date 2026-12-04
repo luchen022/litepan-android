@@ -10,6 +10,7 @@ import top.literpan.app.data.local.EntryActorEntity
 import top.literpan.app.data.local.EntryGenreEntity
 import top.literpan.app.data.local.GenreCount
 import top.literpan.app.data.local.ActorCount
+import top.literpan.app.data.local.ParentMediaCount
 import top.literpan.app.data.local.MediaEntryEntity
 import top.literpan.app.data.local.MediaEntryEntity.Companion.META_NFO
 import top.literpan.app.data.local.MediaEntryEntity.Companion.META_NONE
@@ -43,6 +44,13 @@ class LibraryRepository(
 
     fun observeEntries(libraryId: String): Flow<List<MediaEntryEntity>> =
         db.libraryDao().observeEntries(libraryId)
+
+    /**
+     * 每个网盘目录里已入库的媒体数量。
+     * 用于添加视频时文件夹圆点的「已入库」状态。
+     */
+    suspend fun countMediaByParent(libraryId: String): Map<String, Int> =
+        db.libraryDao().countMediaByParent(libraryId).associate { it.parentId to it.itemCount }
 
     /** 全部条目（跨库） */
     suspend fun allEntries(): List<MediaEntryEntity> = db.libraryDao().getAllEntries()

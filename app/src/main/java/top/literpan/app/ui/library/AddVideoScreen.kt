@@ -283,11 +283,7 @@ private fun PickerRow(
                 )
                 if (mode == AddMode.FOLDER) {
                     Text(
-                        when {
-                            folderStat == null -> "未浏览，点圆点扫描"
-                            folderStat.total == 0 -> "这里没有可入库的视频"
-                            else -> "已选 ${folderStat.selected} / ${folderStat.total}"
-                        },
+                        folderSubtitle(folderStat),
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -344,14 +340,15 @@ private fun PickerRow(
 }
 
 /**
- * 文件夹选择圆点，三态：
+ * 文件夹状态圆点。
  *
- * - **全选** —— 实心圆（主题色填充）
- * - **部分选中** —— 圆环 + 内部半满（用两段弧表现出「一半」的观感）
- * - **未选** —— 空心圆环
+ * 语义按用户反馈修正过：**已入库的文件夹不该显示成空心** ——
+ * 库里本来就有记录，没必要等用户点进去才发现。
  *
- * 未浏览过的文件夹 stat 为 null，同样显示空心 ——
- * 因为程序确实不知道里面有什么，不能假装它是空的。
+ * - **实心** —— 本次看到的全都勾上了
+ * - **半满** —— 勾了一部分
+ * - **内部小点** —— **已入库**但本次没勾（表达「这里面已经有东西了」）
+ * - **空心** —— 真的什么都没有
  */
 @Composable
 private fun SelectionDot(
@@ -361,6 +358,8 @@ private fun SelectionDot(
 ) {
     val filled = stat?.allSelected == true
     val partial = stat != null && stat.selected > 0 && !stat.allSelected
+    // 已入库但本次没勾选 —— 用小尺寸实心点区分开
+    val ingestedOnly = stat != null && stat.selected == 0 && stat.ingested > 0
     val alpha = if (enabled) 1f else 0.4f
     val activeColor = MaterialTheme.colorScheme.primary
     val idleColor = MaterialTheme.colorScheme.outline
@@ -375,38 +374,64 @@ private fun SelectionDot(
         androidx.compose.foundation.Canvas(modifier = Modifier.size(22.dp)) {
             val r = size.minDimension / 2f
             val stroke = r * 0.22f
-            val color = if (filled || partial) activeColor else idleColor
 
-            if (filled) {
-                drawCircle(color = color.copy(alpha = alpha), radius = r)
-            } else if (partial) {
-                // 圆环
-                drawCircle(
-                    color = color.copy(alpha = alpha),
-                    radius = r - stroke / 2,
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
-                )
-                // 内部半满：左半圆填充
-                val halfRadius = (r - stroke * 1.4f).coerceAtLeast(0f)
-                drawArc(
-                    color = color.copy(alpha = alpha),
-                    startAngle = 90f,
-                    sweepAngle = 180f,
-                    useCenter = true,
-                    topLeft = androidx.compose.ui.geometry.Offset(
-                        center.x - halfRadius,
-                        center.y - halfRadius,
-                    ),
-                    size = androidx.compose.ui.geometry.Size(halfRadius * 2, halfRadius * 2),
-                )
-            } else {
-                drawCircle(
-                    color = color.copy(alpha = alpha),
+            when {
+                filled -> drawCircle(color = activeColor.copy(alpha = alpha), radius = r)
+
+                partial -> {
+                    drawCircle(
+                        color = activeColor.copy(alpha = alpha),
+                        radius = r - stroke / 2,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
+                    )
+                    val halfRadius = (r - stroke * 1.4f).coerceAtLeast(0f)
+                    drawArc(
+                        color = activeColor.copy(alpha = alpha),
+                        startAngle = 90f,
+                        sweepAngle = 180f,
+                        useCenter = true,
+                        topLeft = androidx.compose.ui.geometry.Offset(
+                            center.x - halfRadius,
+                            center.y - halfRadius,
+                        ),
+                        size = androidx.compose.ui.geometry.Size(halfRadius * 2, halfRadius * 2),
+                    )
+                }
+
+                ingestedOnly -> {
+                    // 外圈画虚化的环 + 内部小实心点：已入库但本次没选
+                    drawCircle(
+                        color = idleColor.copy(alpha = alpha * 0.7f),
+                        radius = r - stroke / 2,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
+                    )
+                    drawCircle(
+                        color = activeColor.copy(alpha = alpha * 0.8f),
+                        radius = r * 0.42f,
+                    )
+                }
+
+                else -> drawCircle(
+                    color = idleColor.copy(alpha = alpha),
                     radius = r - stroke / 2,
                     style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
                 )
             }
         }
+    }
+}
+
+/** 文件夹副标题文案。区分「本次勾选」与「已入库」两种来源。 */
+private fun folderSubtitle(stat: FolderSelection?): String {
+    if (stat == null) return "点圆点可扫描此目录"
+    return when {
+        stat.selected > 0 && stat.total > 0 ->
+            "本次已选 ${stat.selected} / ${stat.total}" +
+                if (stat.ingested > 0) "，已入库 ${stat.ingested}" else ""
+
+        stat.ingested > 0 -> "已入库 ${stat.ingested} 部，点圆点可再扫描"
+        stat.total > 0 -> "有 ${stat.total} 个视频，未选择"
+        else -> "这里没有可入库的视频"
     }
 }
 

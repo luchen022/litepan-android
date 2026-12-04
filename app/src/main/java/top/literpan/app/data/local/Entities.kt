@@ -205,3 +205,9 @@ data class ActorCount(
     val name: String,
     val itemCount: Int,
 )
+
+/** 某个网盘目录里已入库的媒体数量 */
+data class ParentMediaCount(
+    val parentId: String,
+    val itemCount: Int,
+)

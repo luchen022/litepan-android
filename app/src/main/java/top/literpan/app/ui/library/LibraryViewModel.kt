@@ -177,6 +177,10 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     private val _folderStats = MutableStateFlow<Map<String, FolderSelection>>(emptyMap())
     val folderStats: StateFlow<Map<String, FolderSelection>> = _folderStats.asStateFlow()
 
+    /** 每个网盘目录里**已入库**的媒体数量，来自数据库，key = parentId */
+    private val _ingestedByParent = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val ingestedByParent: StateFlow<Map<String, Int>> = _ingestedByParent.asStateFlow()
+
     /** 文件夹模式下扫描到的结果，展示在确认页 */
     private val _scanResult = MutableStateFlow<ScanPreview?>(null)
     val scanResult: StateFlow<ScanPreview?> = _scanResult.asStateFlow()
@@ -301,6 +305,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         _folderStats.value = emptyMap()
         _scanResult.value = null
         _pathStack.value = listOf(PickerCrumb(lib.remoteRootId, "根目录"))
+        loadIngestedCounts(lib.id)
         browse(lib.accountId, lib.remoteRootId)
     }
 
@@ -327,6 +332,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         _pickedSelection.value = emptySet()
         _pickedFiles.clear()
         _folderStats.value = emptyMap()
+        _ingestedByParent.value = emptyMap()
         _scanResult.value = null
     }
 
@@ -336,19 +342,49 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         refreshFolderStats()
     }
 
-    /** 文件夹内可入库的视频文件数量与已选数量 */
+    /**
+     * 重建每个文件夹的选择状态。
+     *
+     * 两路数据合并：
+     * - **已入库数量**：查数据库（remoteParentId），不用进目录就知道
+     * - **本次勾选数量**：浏览过程中缓存在内存里的文件
+     *
+     * 只查数据库也能覆盖「没进过但库里已有条目」的文件夹 ——
+     * 这正是之前圆点全空的原因：只依赖内存缓存，用户没点进去就什么都不知道。
+     */
     private fun refreshFolderStats() {
         val selection = _pickedSelection.value
-        val stats = _pickedFiles.values
+        val ingested = _ingestedByParent.value
+
+        // 本次浏览过程中看到的所有文件夹里可入库的文件
+        val browsed = _pickedFiles.values
             .filter { it.isMedia }
             .groupBy { it.parentId }
-            .mapValues { (_, files) ->
-                FolderSelection(
-                    total = files.size,
-                    selected = files.count { it.itemId in selection },
-                )
-            }
+            .mapValues { (_, files) -> files.size to files.count { it.itemId in selection } }
+
+        // 合并：文件夹可能是「进过但没入库」或「没进过但库里有」
+        val parentIds = browsed.keys + ingested.keys
+        val stats = parentIds.associateWith { parentId ->
+            val (total, picked) = browsed[parentId] ?: (0 to 0)
+            FolderSelection(
+                total = total,
+                selected = picked,
+                ingested = ingested[parentId] ?: 0,
+            )
+        }
         _folderStats.value = stats
+    }
+
+    /** 打开选择器时一次性拉取「每个目录已入库多少」，用于圆点显示 */
+    private fun loadIngestedCounts(libraryId: String) {
+        viewModelScope.launch {
+            runCatching { repo.countMediaByParent(libraryId) }
+                .onSuccess {
+                    _ingestedByParent.value = it
+                    refreshFolderStats()
+                }
+                .onFailure { _ingestedByParent.value = emptyMap() }
+        }
     }
 
     /** 文件夹模式下点目录：选中该目录并开始扫描 */
@@ -785,11 +821,29 @@ data class PickerItem(
  * selected == 0 或 total == 0      -> 未选（空心）
  */
 data class FolderSelection(
+    /** 本次浏览后已知的可入库视频数（没进过的目录为 0） */
     val total: Int,
+    /** 本次勾选了多少 */
     val selected: Int,
+    /** 这个目录里**已经入库**的数量，来自数据库 */
+    val ingested: Int = 0,
 ) {
+    /** 本次看到的全都勾上了 */
     val allSelected: Boolean get() = total > 0 && selected >= total
+
+    /** 一个都没勾 */
     val noneSelected: Boolean get() = selected == 0
+
+    /**
+     * 圆点是否显示为「有内容」。
+     *
+     * 两种情况都算：本次勾了，或者库里本来就有已入库的条目。
+     * 之前只看 selected，导致入库过的文件夹仍显示空心 —— 用户指出这是错的。
+     */
+    val hasContent: Boolean get() = selected > 0 || ingested > 0
+
+    /** 完全空着：没勾、库里也没有 */
+    val isEmpty: Boolean get() = !hasContent
 }
 
 /** 扫描确认页数据 */

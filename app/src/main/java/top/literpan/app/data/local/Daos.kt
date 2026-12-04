@@ -296,6 +296,23 @@ interface LibraryDao {
         matchGenre: Boolean,
     ): Flow<List<MediaEntryEntity>>
 
+    /**
+     * 每个网盘目录里已入库的媒体数量。
+     *
+     * 用于「添加视频」时文件夹右侧的圆点 —— 已入库的条目本来就有记录，
+     * 不必等用户点进去才知道那个文件夹里有什么。
+     * 一次查全部再按 parentId 分组，避免逐个目录发查询。
+     */
+    @Query(
+        """
+        SELECT remoteParentId AS parentId, COUNT(*) AS itemCount
+        FROM media_entries
+        WHERE libraryId = :libraryId
+        GROUP BY remoteParentId
+        """
+    )
+    suspend fun countMediaByParent(libraryId: String): List<ParentMediaCount>
+
     /** 库内条目总数，用于管理页展示 */
     @Query("SELECT COUNT(*) FROM media_entries WHERE libraryId = :libraryId")
     suspend fun countEntries(libraryId: String): Int
