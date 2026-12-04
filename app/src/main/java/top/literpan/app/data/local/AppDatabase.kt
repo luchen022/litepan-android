@@ -138,7 +138,11 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                     // 1 -> 2：新增 fanart / thumb 本地路径，普通 ALTER 即可，不丢数据
                     .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
-                    // 仅当降级（装了旧版本）时才破坏性回退
+                    // 降级（装了旧版本）时才破坏性回退。
+                    //
+                    // 注意：**不要**给升级路径加 fallbackToDestructiveMigration。
+                    // 那会在迁移失败时静默清空用户数据，比闪退更糟 ——
+                    // 用户会以为媒体库凭空消失了。
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                     .also { instance = it }

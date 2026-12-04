@@ -78,7 +78,12 @@ data class LibraryEntity(
 @Entity(
     tableName = "media_entries",
     primaryKeys = ["id"],
-    indices = [Index("libraryId"), Index(value = ["libraryId", "remoteFileId"], unique = true)]
+    indices = [
+        Index("libraryId"),
+        Index(value = ["libraryId", "remoteFileId"], unique = true),
+        // 「继续观看」列表按最近播放时间排序，需要索引
+        Index("lastPlayedAt"),
+    ]
 )
 data class MediaEntryEntity(
     val id: String,
@@ -141,6 +146,14 @@ data class MediaEntryEntity(
     val addedAt: Long = System.currentTimeMillis(),
     val lastVerifiedAt: Long = 0L,
     val stale: Boolean = false,
+    /**
+     * 遗留字段：早期放播放进度的位置，语义不明且从未被写入过。
+     *
+     * 现在用 [playPositionMs] / [durationMs]。这一列**必须保留** ——
+     * 数据库表里还有它，Entity 里删掉会导致 Room schema 校验失败直接崩溃。
+     * 新代码不要读写。
+     */
+    val playProgress: Long = 0L,
     /**
      * 上次退出播放时停在的位置，单位**毫秒**。
      *
