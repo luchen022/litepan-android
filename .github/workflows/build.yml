@@ -79,11 +79,19 @@ jobs:
           {
             echo "# Unit test failures"
             echo ""
+            echo '## 编译错误 / 失败断言'
             echo '```'
-            grep -nE "^e: |FAILED|AssertionError|java.lang.AssertionError|expected:|but was:|Caused by|Execution failed|tests completed" test.log | head -n 80
+            grep -nE "^e: |^w: .*error|FAILED|AssertionError|expected:|but was:|tests completed" test.log | head -n 60
+            echo '```'
             echo ""
-            echo "--- 最后 30 行 ---"
-            tail -n 30 test.log
+            echo '## 错误原因链（Caused by 及 What went wrong）'
+            echo '```'
+            grep -nE "Caused by|What went wrong|Execution failed|error: |Could not |Unresolved |Cannot |Type mismatch" test.log | head -n 60
+            echo '```'
+            echo ""
+            echo '## 最后 60 行'
+            echo '```'
+            tail -n 60 test.log
             echo '```'
           } > test-failures.md
           git config user.name "ci-bot"
