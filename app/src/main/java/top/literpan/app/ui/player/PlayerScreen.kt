@@ -528,7 +528,7 @@ fun PlayerScreen(
                                 onClick = {
                                     speed = option
                                     speedMenuOpen = false
-                                    exo.playbackParameters = PlaybackParameters(option)
+                                    player?.playbackParameters = PlaybackParameters(option)
                                 },
                             )
                         }
