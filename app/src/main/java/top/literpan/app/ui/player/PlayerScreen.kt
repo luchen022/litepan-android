@@ -114,7 +114,7 @@ fun PlayerScreen(
     var seekPreviewMs by remember { mutableLongStateOf(0L) }
 
     // 手势起始快照：按下时记录，滑动过程中按位移差计算，避免累积漂移
-    var dragOrigin by remember { mutableStateOf(DragOrigin.TEMP) }
+    var dragOrigin: DragOrigin by remember { mutableStateOf<DragOrigin>(DragOrigin.TEMP) }
 
     /**
      * 记录最新进度。
