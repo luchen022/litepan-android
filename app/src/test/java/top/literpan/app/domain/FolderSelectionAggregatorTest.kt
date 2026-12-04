@@ -116,7 +116,7 @@ class FolderSelectionAggregatorTest {
     }
 
     @Test
-    fun `子孙被扫描过时父节点也算已知`() {
+    fun `子孙被扫描过时父节点也算已知，但自身未扫仍有未知`() {
         val dirs = listOf(dir("root", null), dir("x", "root"), dir("y", "x"))
         // root 本身没进，但 x/y 扫过
         val visited = setOf("x", "y")
@@ -125,7 +125,9 @@ class FolderSelectionAggregatorTest {
 
         val agg = FolderSelectionAggregator.aggregate(dirs, visited, files, selected)
         assertTrue("子孙已知，父节点也算已知", agg["root"]!!.known)
-        assertTrue(agg["root"]!!.allSelected)
+        // root 自己没扫过 → 它的直接文件数未知 → 不能判定全选
+        assertFalse("自身未扫描时不能判定全选", agg["root"]!!.allSelected)
+        assertTrue("但存在未知分支", agg["root"]!!.hasUnknown)
         assertEquals(4, agg["root"]!!.total)
     }
 

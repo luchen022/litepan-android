@@ -428,6 +428,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                 selected = agg.selected,
                 ingested = ingested[dirId] ?: 0,
                 known = agg.known,
+                hasUnknown = agg.hasUnknown,
             )
         }
         _folderStats.value = scanAggregates
@@ -897,9 +898,12 @@ data class FolderSelection(
      * 那是在骗用户。显示成空心但配文「点圆点扫描」。
      */
     val known: Boolean = false,
+    /** 子树里是否还有没扫描过的分支。有的话不能判定「全选」 */
+    val hasUnknown: Boolean = false,
 ) {
-    /** 已知内容且全部勾上了。未知目录一律不算全选 */
-    val allSelected: Boolean get() = known && total > 0 && selected >= total
+    /** 已知内容、无未知分支、且全部勾上了 */
+    val allSelected: Boolean
+        get() = known && !hasUnknown && total > 0 && selected >= total
 
     /** 一个都没勾 */
     val noneSelected: Boolean get() = selected == 0

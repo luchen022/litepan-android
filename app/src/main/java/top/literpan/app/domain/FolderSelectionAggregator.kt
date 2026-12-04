@@ -31,9 +31,17 @@ object FolderSelectionAggregator {
         val total: Int = 0,
         val selected: Int = 0,
         val known: Boolean = false,
+        /**
+         * 子树里是否还有**未知**分支（没扫描过的目录）。
+         *
+         * 有未知分支时不能判定「全选」—— 不知道的部分里可能还有没选的内容。
+         * 这正是「已知部分全选但整体不确定」的情况。
+         */
+        val hasUnknown: Boolean = false,
     ) {
-        /** 全选：已知内容不为空，且全部选中 */
-        val allSelected: Boolean get() = known && total > 0 && selected >= total
+        /** 全选：内容已知且不为空、全部选中，且没有未知分支 */
+        val allSelected: Boolean get() =
+            known && !hasUnknown && total > 0 && selected >= total
 
         /** 部分选中 */
         val partial: Boolean get() = known && selected > 0 && selected < total
@@ -94,16 +102,25 @@ object FolderSelectionAggregator {
         for (dir in ordered) {
             var total = filesByDir[dir.dirId] ?: 0
             var selected = selectedByDir[dir.dirId] ?: 0
-            var known = dir.dirId in visited
+            val selfKnown = dir.dirId in visited
+            var known = selfKnown
+            // 自己没扫描过，或者任何子孙还有未知分支，整个子树就算有未知
+            var hasUnknown = !selfKnown
 
             childrenOf[dir.dirId]?.forEach { child ->
                 val childAgg = result[child.dirId] ?: Aggregate()
                 total += childAgg.total
                 selected += childAgg.selected
                 known = known || childAgg.known
+                hasUnknown = hasUnknown || childAgg.hasUnknown
             }
 
-            result[dir.dirId] = Aggregate(total = total, selected = selected, known = known)
+            result[dir.dirId] = Aggregate(
+                total = total,
+                selected = selected,
+                known = known,
+                hasUnknown = hasUnknown,
+            )
         }
 
         return result
