@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -38,6 +39,7 @@ import kotlinx.coroutines.launch
 import top.literpan.app.domain.PlaybackProgress
 import top.literpan.app.data.local.DirEntryEntity
 import top.literpan.app.ui.files.FileScreen
+import top.literpan.app.ui.history.HistoryScreen
 import top.literpan.app.ui.library.LibraryScreen
 import top.literpan.app.ui.player.PlayerScreen
 import top.literpan.app.ui.settings.SettingsScreen
@@ -60,12 +62,13 @@ class MainActivity : ComponentActivity() {
 
 sealed class Tab(val label: String) {
     data object Library : Tab("影视库")
+    data object History : Tab("历史")
     data object Files : Tab("文件")
     data object Tasks : Tab("任务")
     data object Settings : Tab("设置")
 }
 
-private val tabs = listOf(Tab.Library, Tab.Files, Tab.Tasks, Tab.Settings)
+private val tabs = listOf(Tab.Library, Tab.History, Tab.Files, Tab.Tasks, Tab.Settings)
 
 /** 当前正在播放的内容。url 为空时由 resolving 异步解析 */
 private data class PlayingState(
@@ -189,6 +192,7 @@ private fun AppRoot(container: AppContainer) {
                             Icon(
                                 imageVector = when (tab) {
                                     Tab.Library -> Icons.Default.VideoLibrary
+                                    Tab.History -> Icons.Default.History
                                     Tab.Files -> Icons.Default.Folder
                                     Tab.Tasks -> Icons.Default.List
                                     Tab.Settings -> Icons.Default.Settings
@@ -196,7 +200,7 @@ private fun AppRoot(container: AppContainer) {
                                 contentDescription = tab.label,
                             )
                         },
-                        label = { Text(tab.label, fontSize = 12.sp) },
+                        label = { Text(tab.label, fontSize = 11.sp, maxLines = 1) },
                         )
                     }
                 }
@@ -225,6 +229,29 @@ private fun AppRoot(container: AppContainer) {
                                     title = title,
                                     entryId = entryId,
                                     url = null,
+                                    resolving = {
+                                        container.playbackController.internalUrl(entryId)
+                                    },
+                                )
+                            }
+                        }
+                    },
+                )
+
+                Tab.History -> HistoryScreen(
+                    container = container,
+                    onPlayEntry = { entryId, title ->
+                        scope.launch {
+                            val prev = container.libraryRepository.entry(entryId)
+                            val pos = prev?.playPositionMs ?: 0L
+                            val dur = prev?.durationMs ?: 0L
+                            val done = prev?.playedToEnd ?: false
+                            if (PlaybackProgress.shouldResume(pos, dur, done)) {
+                                resumePrompt = ResumePrompt(entryId, title, pos, dur)
+                            } else {
+                                playing = PlayingState(
+                                    title = title,
+                                    entryId = entryId,
                                     resolving = {
                                         container.playbackController.internalUrl(entryId)
                                     },
