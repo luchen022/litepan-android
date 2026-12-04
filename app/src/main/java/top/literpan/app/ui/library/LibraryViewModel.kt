@@ -931,6 +931,8 @@ data class ScanPreview(
     val cacheHits: Int = 0,
     /** 本次扫描实际发起网络请求的目录数 */
     val networkHits: Int = 0,
+    /** 扫描走过的目录树（含父子关系），用于文件夹圆点递归聚合 */
+    val dirs: List<top.literpan.app.domain.ScannedDir> = emptyList(),
 )
 
 private fun ScanEntry.toPickerItem(parentId: String): PickerItem? {
