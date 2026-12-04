@@ -46,8 +46,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // 每次发版递增，Android 靠它判断新旧
-        versionCode = 19
-        versionName = "1.1.8"
+        versionCode = 20
+        versionName = "1.1.9"
     }
 
     signingConfigs {
@@ -148,6 +148,8 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     // JVM 单测里 XmlPullParserFactory 需要具体实现，Android 运行时自带
     testImplementation(libs.kxml2)
+    // JVM 单测里 org.json 是 stub，需要真实现
+    testImplementation("org.json:json:20240303")
 }
 
 // Room 导出 schema，便于核对迁移是否正确

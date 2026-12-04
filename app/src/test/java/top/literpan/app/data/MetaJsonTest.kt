@@ -125,4 +125,59 @@ class MetaJsonTest {
         val list = parseActorsJson(json)
         assertEquals("绰号\"小刀\"", list[0].name)
     }
+
+    @Test
+    fun `无 name 的演员条目被跳过`() {
+        val json = """[{"role":"路人","thumb":""},{"name":"有名字","role":"主角"}]"""
+        val list = parseActorsJson(json)
+        assertEquals("应跳过无名条目", 1, list.size)
+        assertEquals("有名字", list[0].name)
+    }
+
+    @Test
+    fun `完整 NFO 产出的 metaJson 能往返`() {
+        // 复刻 NfoParser 实际写入的字段组合
+        val extra = mapOf(
+            "rating" to "8.1",
+            "runtime" to "120",
+            "director" to "XC",
+            "genre" to "动作/剧情",
+            "premiered" to "2020-01-18",
+            "studio" to "S1 NO.1 STYLE",
+            "num" to "SSNI-674",
+            "originalTitle" to "原标题",
+            "mpaa" to "XX",
+            "countryCode" to "JP",
+        )
+        val json = MetaJsonCodec.toJson(extra)
+        val back = parseMetaJson(json)
+        assertEquals("评分不能丢", "8.1", back["rating"])
+        assertEquals("分级不能丢", "XX", back["mpaa"])
+        assertEquals("时长", "120", back["runtime"])
+        assertEquals("导演", "XC", back["director"])
+        assertEquals("类型", "动作/剧情", back["genre"])
+        assertEquals(extra, back)
+    }
+
+    @Test
+    fun `NfoParser actorsJson 能被 parseActorsJson 正确读出`() {
+        // 端到端：NfoParser 写什么，这里必须能读什么
+        val parsed = top.literpan.app.domain.NfoData(
+            mediaType = "movie",
+            title = "t",
+            year = 2020,
+            plot = "p",
+            tmdbId = null,
+            actors = listOf(
+                top.literpan.app.domain.NfoActor("张三", "主角", 0, "https://x/1.jpg"),
+                top.literpan.app.domain.NfoActor("李四", "配角", 1, ""),
+            ),
+        )
+        val actors = parseActorsJson(parsed.actorsJson)
+        assertEquals(2, actors.size)
+        assertEquals("张三", actors[0].name)
+        assertEquals("主角", actors[0].role)
+        assertEquals("https://x/1.jpg", actors[0].thumb)
+        assertEquals("李四", actors[1].name)
+    }
 }

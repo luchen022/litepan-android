@@ -619,38 +619,59 @@ data class AddResult(
     val errors: List<String>,
 )
 
-/** Map -> 扁平 JSON，供 metaJson 使用。用 Moshi 生成，保证转义正确。 */
-object MetaJsonCodec {
-    fun toJson(map: Map<String, String>): String =
-        runCatching { META_JSON_ADAPTER.toJson(map) }.getOrElse { "{}" }
-}
-
-private fun Map<String, String>.toJson(): String = MetaJsonCodec.toJson(this)
-
 /**
- * JSON -> Map。
+ * metaJson / actorsJson 的编解码。
  *
- * **绝对不能用正则解析 JSON。** 之前这里用
- * `Regex("\"(.+?)\":\"(.+?)\"(?=,|})")`，其中的裸 `}` 在 Android 的
- * ICU 正则引擎下编译失败，抛 PatternSyntaxException 直接把 App 打崩 ——
- * 而 JVM 的 java.util.regex 接受这种写法，所以单元测试完全测不出来。
+ * **用 org.json（Android 内置），不用 Moshi，也不碰正则。**
+ *
+ * 走过两次弯路：
+ * 1. 用正则解析 JSON —— 裸 `}` 在 Android ICU 下编译失败，直接崩。
+ * 2. 改用 Moshi + KotlinJsonAdapterFactory —— 该工厂依赖 kotlin-reflect，
+ *    项目没这个依赖，release 包经 R8 后失效，解析静默返回空，
+ *    结果是「评分、演员全都不显示」。
+ *
+ * 这两个字段结构极简单（string -> string / 三个 string 的对象数组），
+ * org.json 完全够用，零反射、零混淆风险。
  */
-fun parseMetaJson(json: String): Map<String, String> {
-    if (json.isBlank() || json == "{}") return emptyMap()
-    return runCatching {
-        META_JSON_ADAPTER.fromJson(json) ?: emptyMap()
-    }.getOrDefault(emptyMap())
-}
+object MetaJsonCodec {
 
-/**
- * 演员列表 JSON -> 结构。
- * 同样走 Moshi，不用正则。
- */
-fun parseActorsJson(json: String): List<ActorEntry> {
-    if (json.isBlank() || json == "[]") return emptyList()
-    return runCatching {
-        ACTORS_ADAPTER.fromJson(json) ?: emptyList()
-    }.getOrDefault(emptyList())
+    fun toJson(map: Map<String, String>): String = runCatching {
+        org.json.JSONObject().apply {
+            map.forEach { (k, v) -> put(k, v) }
+        }.toString()
+    }.getOrElse { "{}" }
+
+    fun parse(json: String): Map<String, String> {
+        if (json.isBlank() || json == "{}") return emptyMap()
+        return runCatching {
+            val obj = org.json.JSONObject(json)
+            buildMap {
+                obj.keys().forEach { key ->
+                    val value = obj.opt(key)
+                    if (value != null && value != org.json.JSONObject.NULL) {
+                        put(key, value.toString())
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    fun parseActors(json: String): List<ActorEntry> {
+        if (json.isBlank() || json == "[]") return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(json)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val name = o.optString("name").orEmpty()
+                if (name.isBlank()) return@mapNotNull null
+                ActorEntry(
+                    name = name,
+                    role = o.optString("role").orEmpty(),
+                    thumb = o.optString("thumb").orEmpty(),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
 }
 
 /** 演员数据，与 NfoParser.actorsJson 的输出结构一致 */
@@ -660,21 +681,9 @@ data class ActorEntry(
     val thumb: String = "",
 )
 
-private val META_JSON_ADAPTER: com.squareup.moshi.JsonAdapter<Map<String, String>> =
-    com.squareup.moshi.Moshi.Builder()
-        .build()
-        .adapter(
-            com.squareup.moshi.Types.newParameterizedType(
-                Map::class.java, String::class.java, String::class.java,
-            )
-        )
+fun parseMetaJson(json: String): Map<String, String> = MetaJsonCodec.parse(json)
 
-private val ACTORS_ADAPTER: com.squareup.moshi.JsonAdapter<List<ActorEntry>> =
-    com.squareup.moshi.Moshi.Builder()
-        .add(com.squareup.moshi.KotlinJsonAdapterFactory())
-        .build()
-        .adapter(
-            com.squareup.moshi.Types.newParameterizedType(
-                List::class.java, ActorEntry::class.java,
-            )
-        )
+fun parseActorsJson(json: String): List<ActorEntry> = MetaJsonCodec.parseActors(json)
+
+private fun Map<String, String>.toJson(): String = MetaJsonCodec.toJson(this)
+

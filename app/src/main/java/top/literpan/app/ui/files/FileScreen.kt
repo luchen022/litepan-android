@@ -3,6 +3,7 @@ package top.literpan.app.ui.files
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,6 +77,9 @@ fun FileScreen(
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var playingId by remember { mutableStateOf<String?>(null) }
+
+    // 系统返回键：在子目录里按返回应回到上级，而不是直接退出 App
+    BackHandler(enabled = crumbs.size > 1) { vm.goUp() }
 
     LaunchedEffect(message) {
         message?.let {

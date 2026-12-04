@@ -1,6 +1,7 @@
 package top.literpan.app.ui.library
 
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Checkbox
@@ -88,6 +89,27 @@ fun LibraryScreen(
     var showEditFor by remember { mutableStateOf<MediaEntryEntity?>(null) }
 
     val currentLibrary = libraries.firstOrNull { it.id == selectedId }
+
+    /**
+     * 系统返回键：按「由内到外」的顺序关闭当前层，最后才交给系统退出。
+     *
+     * 之前完全没处理，详情页打开时按返回会直接退出 App，
+     * 用户丢失整个浏览位置。
+     */
+    val hasOverlay = detailEntry != null || showEditFor != null || pickerOpen ||
+        managerOpen || showCreate || showLibraryMenu || showSearch
+    BackHandler(enabled = hasOverlay) {
+        // 由内到外逐层关闭，一次只关一层
+        when {
+            showEditFor != null -> showEditFor = null
+            detailEntry != null -> detailEntry = null
+            showLibraryMenu -> showLibraryMenu = false
+            showCreate -> showCreate = false
+            pickerOpen -> vm.closePicker()
+            managerOpen -> vm.closeManager()
+            showSearch -> showSearch = false
+        }
+    }
 
     LaunchedEffect(message) {
         message?.let {

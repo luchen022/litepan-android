@@ -241,7 +241,7 @@ interface LibraryDao {
         SELECT * FROM media_entries
         WHERE nfoLocalPath IS NOT NULL
           AND nfoLocalPath != ''
-          AND (metaJson = '{}' OR metaJson = '')
+          AND (metaJson = '{}' OR metaJson = '' OR actorsJson = '[]' OR actorsJson = '')
         """
     )
     suspend fun entriesNeedingNfoReparse(): List<MediaEntryEntity>
