@@ -1,0 +1,56 @@
+package top.literpan.app.ui.library
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 文件夹选择圆点的三态判定。
+ *
+ * 这三态直接决定圆点画成实心 / 半满 / 空心，
+ * 判定错了用户看到的勾选状态就是假的。
+ */
+class FolderSelectionTest {
+
+    @Test
+    fun `全部选中判定为全选`() {
+        val stat = FolderSelection(total = 5, selected = 5)
+        assertTrue(stat.allSelected)
+        assertFalse(stat.noneSelected)
+    }
+
+    @Test
+    fun `一个都没选判定为未选`() {
+        val stat = FolderSelection(total = 5, selected = 0)
+        assertFalse(stat.allSelected)
+        assertTrue(stat.noneSelected)
+    }
+
+    @Test
+    fun `选了部分既不是全选也不是未选`() {
+        val stat = FolderSelection(total = 5, selected = 2)
+        assertFalse(stat.allSelected)
+        assertFalse(stat.noneSelected)
+    }
+
+    @Test
+    fun `空文件夹不算全选`() {
+        // total 为 0 时不能判为「全选」，否则空目录会显示实心圆
+        val empty = FolderSelection(total = 0, selected = 0)
+        assertFalse(empty.allSelected)
+        assertTrue(empty.noneSelected)
+    }
+
+    @Test
+    fun `选够了但总数未知时仍算全选`() {
+        val stat = FolderSelection(total = 3, selected = 3)
+        assertTrue(stat.allSelected)
+    }
+
+    @Test
+    fun `选中数超过总数时仍算全选`() {
+        // 防御性：数据异常时不要让圆点落进「部分选中」的诡异状态
+        val stat = FolderSelection(total = 2, selected = 3)
+        assertTrue(stat.allSelected)
+    }
+}

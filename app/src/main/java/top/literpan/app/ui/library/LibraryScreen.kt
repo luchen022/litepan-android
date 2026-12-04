@@ -358,8 +358,9 @@ fun LibraryScreen(
             )
         }
 
+        // 添加视频改成全屏页：弹层自带拖拽手势，滑动列表时会误把面板滑走
         if (pickerOpen) {
-            AddVideoSheet(vm = vm, onDismiss = { vm.closePicker() })
+            AddVideoScreen(vm = vm, onDismiss = { vm.closePicker() })
         }
 
         if (managerOpen) {

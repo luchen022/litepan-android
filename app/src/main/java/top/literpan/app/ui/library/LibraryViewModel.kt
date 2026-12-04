@@ -158,6 +158,25 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     private val _pickedSelection = MutableStateFlow<Set<String>>(emptySet())
     val pickedSelection: StateFlow<Set<String>> = _pickedSelection.asStateFlow()
 
+    /**
+     * 浏览过的所有文件的累积缓存。
+     *
+     * 为什么需要：入选集可以跨目录。在 A 目录勾两个，进 B 目录再勾一个，
+     * 入库时要把三个都带上。而 _pickerItems 只有当前目录，
+     * 之前只从当前目录筛选，导致跨目录勾选的内容被静默丢弃。
+     */
+    private val _pickedFiles = mutableMapOf<String, PickerItem>()
+
+    /**
+     * 每个文件夹的已选统计。
+     *
+     * key = 文件夹 itemId，value = 该文件夹内已选 / 已知总数。
+     * **只有进入过（因此知道内容）的文件夹才有记录** —— 没进过的文件夹
+     * 程序不知道里面有什么，圆点显示为空心。
+     */
+    private val _folderStats = MutableStateFlow<Map<String, FolderSelection>>(emptyMap())
+    val folderStats: StateFlow<Map<String, FolderSelection>> = _folderStats.asStateFlow()
+
     /** 文件夹模式下扫描到的结果，展示在确认页 */
     private val _scanResult = MutableStateFlow<ScanPreview?>(null)
     val scanResult: StateFlow<ScanPreview?> = _scanResult.asStateFlow()
@@ -278,6 +297,8 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         _addMode.value = mode
         _pickerOpen.value = true
         _pickedSelection.value = emptySet()
+        _pickedFiles.clear()
+        _folderStats.value = emptyMap()
         _scanResult.value = null
         _pathStack.value = listOf(PickerCrumb(lib.remoteRootId, "根目录"))
         browse(lib.accountId, lib.remoteRootId)
@@ -295,6 +316,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     fun switchMode(mode: AddMode) {
         _addMode.value = mode
         _pickedSelection.value = emptySet()
+        _folderStats.value = emptyMap()
         _scanResult.value = null
     }
 
@@ -303,12 +325,30 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         _pickerItems.value = emptyList()
         _pathStack.value = emptyList()
         _pickedSelection.value = emptySet()
+        _pickedFiles.clear()
+        _folderStats.value = emptyMap()
         _scanResult.value = null
     }
 
     fun togglePick(itemId: String) {
         val current = _pickedSelection.value
         _pickedSelection.value = if (itemId in current) current - itemId else current + itemId
+        refreshFolderStats()
+    }
+
+    /** 文件夹内可入库的视频文件数量与已选数量 */
+    private fun refreshFolderStats() {
+        val selection = _pickedSelection.value
+        val stats = _pickedFiles.values
+            .filter { it.isMedia }
+            .groupBy { it.parentId }
+            .mapValues { (_, files) ->
+                FolderSelection(
+                    total = files.size,
+                    selected = files.count { it.itemId in selection },
+                )
+            }
+        _folderStats.value = stats
     }
 
     /** 文件夹模式下点目录：选中该目录并开始扫描 */
@@ -394,7 +434,11 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             _pickerBusy.value = true
             runCatching {
                 val dir = dirRepo.listDirCached(accountId, dirId)
-                _pickerItems.value = dir.entries.mapNotNull { it.toPickerItem(dirId) }
+                val mapped = dir.entries.mapNotNull { it.toPickerItem(dirId) }
+                _pickerItems.value = mapped
+                // 累积：跨目录勾选后入库时要用到，不能只留当前目录
+                mapped.forEach { _pickedFiles[it.itemId] = it }
+                refreshFolderStats()
             }.onFailure {
                 _message.value = "读取网盘目录失败：${it.message}"
             }
@@ -410,9 +454,10 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             _message.value = "请先选择视频文件"
             return
         }
-        val files = _pickerItems.value
-            .filter { it.itemId in selected && it.isMedia }
-                .map {
+        val files = selected
+            .mapNotNull { id -> _pickedFiles[id] }
+            .filter { it.isMedia }
+            .map {
                 InboundFile(
                     fileId = it.itemId,
                     parentId = it.parentId,
@@ -731,6 +776,21 @@ data class PickerItem(
     val pickCode: String?,
     val isMedia: Boolean,
 )
+
+/**
+ * 文件夹的选择状态，用于右侧圆点的三态显示。
+ *
+ * total > 0 且 selected == total  -> 全选（实心）
+ * selected > 0 但 < total          -> 部分选中（半满）
+ * selected == 0 或 total == 0      -> 未选（空心）
+ */
+data class FolderSelection(
+    val total: Int,
+    val selected: Int,
+) {
+    val allSelected: Boolean get() = total > 0 && selected >= total
+    val noneSelected: Boolean get() = selected == 0
+}
 
 /** 扫描确认页数据 */
 data class ScanPreview(
