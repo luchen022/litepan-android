@@ -29,7 +29,7 @@ class EntrySorterTest {
         remoteSize = 0,
         title = title,
         year = year,
-        metaJson = rating?.let { """{"rating":"$it"}"" } ?: "{}",
+        metaJson = if (rating != null) """{"rating":"$rating"}""" else "{}",
         addedAt = addedAt,
     )
 
