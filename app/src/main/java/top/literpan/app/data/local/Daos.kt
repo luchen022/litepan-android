@@ -361,8 +361,44 @@ interface LibraryDao {
     @Query("DELETE FROM media_entries WHERE libraryId = :libraryId")
     suspend fun deleteEntriesOfLibrary(libraryId: String)
 
-    @Query("UPDATE media_entries SET playProgress = :progress WHERE id = :id")
-    suspend fun updateProgress(id: String, progress: Long)
+    /**
+     * 保存播放进度。每个字段单独更新，避免整行覆盖。
+     *
+     * @param positionMs 退出时停在的毫秒位置
+     * @param durationMs 视频总时长；传 0 表示不知道（不更新）
+     * @param playedToEnd 是否播到结尾
+     */
+    @Query(
+        """
+        UPDATE media_entries
+        SET playPositionMs = :positionMs,
+            durationMs = CASE WHEN :durationMs > 0 THEN :durationMs ELSE durationMs END,
+            lastPlayedAt = :playedAt,
+            playedToEnd = :playedToEnd
+        WHERE id = :id
+        """
+    )
+    suspend fun updatePlayback(
+        id: String,
+        positionMs: Long,
+        durationMs: Long,
+        playedAt: Long,
+        playedToEnd: Boolean,
+    )
+
+    /**
+     * 有观看进度、且没看完的条目 —— 用于「继续观看」列表。
+     * 只挑真正播过一段的（超过 5 秒），避免点开就退出的误记。
+     */
+    @Query(
+        """
+        SELECT * FROM media_entries
+        WHERE playPositionMs > 5000 AND playedToEnd = 0
+        ORDER BY lastPlayedAt DESC
+        LIMIT :limit
+        """
+    )
+    fun observeContinueWatching(limit: Int = 20): Flow<List<MediaEntryEntity>>
 
     @Query("UPDATE media_entries SET stale = :stale WHERE id = :id")
     suspend fun markStale(id: String, stale: Boolean)

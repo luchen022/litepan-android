@@ -26,16 +26,35 @@ object LocalTreeBuilder {
     data class DirState(
         val total: Int = 0,
         val ingested: Int = 0,
+        /** 这个目录（含子树）里至少有一部分内容是已知的 */
         val known: Boolean = false,
+        /**
+         * 子树里是否还有**没见过**的分支。
+         *
+         * 这是必须区分的关键状态：A 下有 A1..A10，
+         * 只扫描过 A1，那 A 就不能说「全部收录」——
+         * A2..A10 里可能还有大量视频没入库。
+         */
+        val hasUnknown: Boolean = false,
     ) {
-        /** 全部入库 */
-        val fullyIngested: Boolean get() = known && total > 0 && ingested >= total
+        /** 全部入库：内容全知道、无未知分支、且全都进来了 */
+        val fullyIngested: Boolean
+            get() = known && !hasUnknown && total > 0 && ingested >= total
 
-        /** 部分入库 */
-        val partiallyIngested: Boolean get() = known && ingested > 0 && ingested < total
+        /** 部分收录：进来了一部分，或者还有分支没扫过 */
+        val partiallyIngested: Boolean
+            get() = known && !fullyIngested && ingested > 0
 
-        /** 一个都没入库 */
-        val noneIngested: Boolean get() = known && ingested == 0
+        /**
+         * 部分扫描：有内容已收录，但仍有没扫过的分支。
+         * 这个状态要单独告诉用户 —— 不是「没入库」，是「不知道还有多少」。
+         */
+        val partiallyScanned: Boolean
+            get() = known && hasUnknown
+
+        /** 一个都没入库（且没有未知分支） */
+        val noneIngested: Boolean
+            get() = known && !hasUnknown && ingested == 0
     }
 
     /**
@@ -126,15 +145,24 @@ object LocalTreeBuilder {
             // 在 dir_entries 里有这个目录的直接内容记录，才叫「已知」
             var known = dir.dirId in childrenOf || directMedia.containsKey(dir.dirId) ||
                 ingestedByParent.containsKey(dir.dirId)
+            // 自己不在 dir_entries 里 => 内容未知
+            var hasUnknown = !(dir.dirId in childrenOf || directMedia.containsKey(dir.dirId))
 
             childrenOf[dir.dirId]?.forEach { child ->
                 val cs = states[child.itemId] ?: DirState()
                 total += cs.total
                 ingested += cs.ingested
                 known = known || cs.known
+                // 任何子分支未知，整个子树都算有未知
+                hasUnknown = hasUnknown || cs.hasUnknown
             }
 
-            states[dir.dirId] = DirState(total = total, ingested = ingested, known = known)
+            states[dir.dirId] = DirState(
+                total = total,
+                ingested = ingested,
+                known = known,
+                hasUnknown = hasUnknown,
+            )
         }
 
         return Result(states = states, dirs = reachable.values.toList())

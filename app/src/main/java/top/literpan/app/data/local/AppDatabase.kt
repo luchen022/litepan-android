@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         EntryActorEntity::class,
         EntryGenreEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -107,6 +107,25 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v5 -> v6：播放进度结构化。
+         *
+         * 原来只有一个 `playProgress: Long`，语义不明（秒？百分比？），
+         * 而且从来没有代码写入过它。改成毫秒位置 + 总时长 + 是否看完。
+         *
+         * 旧字段不删（SQLite 删列要重建表，风险大于收益），只是不再读写。
+         */
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN playPositionMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN durationMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN lastPlayedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE media_entries ADD COLUMN playedToEnd INTEGER NOT NULL DEFAULT 0")
+                // 「继续观看」列表会按 lastPlayedAt 排序
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_media_entries_lastPlayedAt ON media_entries (lastPlayedAt)")
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -118,7 +137,7 @@ abstract class AppDatabase : RoomDatabase() {
                     "literpan.db"
                 )
                     // 1 -> 2：新增 fanart / thumb 本地路径，普通 ALTER 即可，不丢数据
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     // 仅当降级（装了旧版本）时才破坏性回退
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()

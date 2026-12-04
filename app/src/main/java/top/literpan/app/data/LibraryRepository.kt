@@ -20,6 +20,7 @@ import top.literpan.app.data.local.MediaEntryEntity.Companion.MEDIA_UNKNOWN
 import top.literpan.app.domain.MediaFormats
 import top.literpan.app.domain.NfoData
 import top.literpan.app.domain.NfoParser
+import top.literpan.app.domain.PlaybackProgress
 import top.literpan.app.domain.SearchScope
 import top.literpan.app.domain.ScannedArtifact
 import java.io.File
@@ -51,6 +52,31 @@ class LibraryRepository(
      */
     suspend fun countMediaByParent(libraryId: String): Map<String, Int> =
         db.libraryDao().countMediaByParent(libraryId).associate { it.parentId to it.itemCount }
+
+    /**
+     * 保存播放进度。
+     *
+     * @param positionMs 退出时的毫秒位置
+     * @param durationMs 总时长；0 表示未知，不覆盖已有值
+     */
+    suspend fun savePlayback(
+        entryId: String,
+        positionMs: Long,
+        durationMs: Long,
+    ) = withContext(Dispatchers.IO) {
+        val finished = PlaybackProgress.isFinished(positionMs, durationMs)
+        db.libraryDao().updatePlayback(
+            id = entryId,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            playedAt = System.currentTimeMillis(),
+            playedToEnd = finished,
+        )
+    }
+
+    /** 「继续观看」列表 */
+    fun observeContinueWatching(limit: Int = 20): Flow<List<MediaEntryEntity>> =
+        db.libraryDao().observeContinueWatching(limit)
 
     /** 全部条目（跨库） */
     suspend fun allEntries(): List<MediaEntryEntity> = db.libraryDao().getAllEntries()
@@ -596,10 +622,6 @@ class LibraryRepository(
     suspend fun savePickCode(entryId: String, pickCode: String) = withContext(Dispatchers.IO) {
         val entry = db.libraryDao().getEntry(entryId) ?: return@withContext
         db.libraryDao().upsertEntry(entry.copy(pickCode = pickCode))
-    }
-
-    suspend fun updateProgress(entryId: String, positionMs: Long) {
-        db.libraryDao().updateProgress(entryId, positionMs)
     }
 
     /**

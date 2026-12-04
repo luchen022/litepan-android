@@ -479,7 +479,9 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                         selected = 0,          // 本地树不负责本次勾选
                         ingested = st.ingested,
                         known = st.known,
-                        hasUnknown = false,
+                        // 子树里有没扫过的分支时必须传 true，
+                        // 否则只有 A1 扫过、A2..A10 没扫时，A 会被判成「全部收录」
+                        hasUnknown = st.hasUnknown,
                     )
                 }
                 scanAggregates = built

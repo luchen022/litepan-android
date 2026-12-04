@@ -141,7 +141,19 @@ data class MediaEntryEntity(
     val addedAt: Long = System.currentTimeMillis(),
     val lastVerifiedAt: Long = 0L,
     val stale: Boolean = false,
-    val playProgress: Long = 0L,
+    /**
+     * 上次退出播放时停在的位置，单位**毫秒**。
+     *
+     * 用毫秒而不是秒 —— 秒级精度在长片里会累积偏差，
+     * 而且 ExoPlayer 原生就是毫秒，转换是多余的风险。
+     */
+    val playPositionMs: Long = 0L,
+    /** 视频总时长（毫秒）。进度条百分比和「是否看完」判断都要用 */
+    val durationMs: Long = 0L,
+    /** 上次播放时间。用于排序「最近观看」 */
+    val lastPlayedAt: Long = 0L,
+    /** 是否已看完。看完的不再提示「继续播放」 */
+    val playedToEnd: Boolean = false,
 ) {
     companion object {
         const val MEDIA_UNKNOWN = "unknown"

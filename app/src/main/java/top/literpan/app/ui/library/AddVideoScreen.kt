@@ -356,9 +356,11 @@ private fun SelectionDot(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    // 圆点表达「已入库 + 本次勾选」的覆盖进度，不是单纯的勾选状态
+    // 圆点表达「已收录 + 本次勾选」的覆盖进度
     val filled = stat?.allFilled == true
     val partial = stat?.partial == true
+    // 有没扫描过的分支：外圈画成虚线段，提示「这里还有不知道的部分」
+    val hasUnknown = stat?.hasUnknown == true
     val alpha = if (enabled) 1f else 0.4f
     val activeColor = MaterialTheme.colorScheme.primary
     val idleColor = MaterialTheme.colorScheme.outline
@@ -378,11 +380,25 @@ private fun SelectionDot(
                 filled -> drawCircle(color = activeColor.copy(alpha = alpha), radius = r)
 
                 partial -> {
-                    drawCircle(
-                        color = activeColor.copy(alpha = alpha),
-                        radius = r - stroke / 2,
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
-                    )
+                    // 外环：有未知分支时画成断续弧，直观表达「只覆盖了一部分」
+                    if (hasUnknown) {
+                        val dashCount = 8
+                        repeat(dashCount) { i ->
+                            drawArc(
+                                color = activeColor.copy(alpha = alpha * 0.85f),
+                                startAngle = (360f / dashCount) * i + 8f,
+                                sweepAngle = (360f / dashCount) * 0.6f,
+                                useCenter = false,
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
+                            )
+                        }
+                    } else {
+                        drawCircle(
+                            color = activeColor.copy(alpha = alpha),
+                            radius = r - stroke / 2,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
+                        )
+                    }
                     // 内部填满一部分，直观表达「选了一部分」
                     val innerRadius = (r - stroke * 1.2f).coerceAtLeast(0f)
                     val ratio = if (stat != null && stat.total > 0) {
@@ -422,21 +438,26 @@ private fun SelectionDot(
 private fun folderSubtitle(stat: FolderSelection?): String {
     if (stat == null) return "本地无记录，点圆点扫描"
     return when {
-        // 全部处理完
-        stat.allFilled -> "已全部入库 ${stat.ingested} 部"
+        // 全知道、全入库
+        stat.allFilled -> "已全部收录 ${stat.ingested} 部"
 
-        // 部分入库
+        // 有未知分支 —— 必须显式说「部分扫描」，不能假装全知道
+        stat.hasUnknown && stat.ingested > 0 ->
+            "已收录 ${stat.ingested} / ${stat.total}，部分目录未扫描"
+
+        stat.hasUnknown && stat.total > 0 -> "已收录 ${stat.total} 部，部分目录未扫描"
+
+        // 已知但部分入库
         stat.ingested > 0 && stat.total > 0 ->
-            "已入库 ${stat.ingested} / ${stat.total}" +
+            "已收录 ${stat.ingested} / ${stat.total}" +
                 if (stat.selected > 0) "，本次勾选 ${stat.selected}" else ""
 
         // 有视频但一个都没入库
-        stat.known && stat.total > 0 -> "共 ${stat.total} 部，未入库"
+        stat.known && stat.total > 0 -> "共 ${stat.total} 部，未收录"
 
         // 已知确实没视频
         stat.known && stat.total == 0 -> "这里没有可入库的视频"
 
-        // 未知
         else -> "本地无记录，点圆点扫描"
     }
 }
