@@ -229,4 +229,4 @@ private fun WorkCard(
 
 /** 8.0 显示为 "8"，8.5 显示为 "8.5" */
 private fun formatRating(value: Double): String =
-    if (value % 1.0 == 0.0) value.toInt().toString() else String.format("%.1f", value)
+    if (value % 1.0 == 0.0) value.toInt().toString() else String.format(java.util.Locale.US, "%.1f", value)

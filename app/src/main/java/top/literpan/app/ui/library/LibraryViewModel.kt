@@ -117,6 +117,14 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     private val _searching = MutableStateFlow(false)
     val searching: StateFlow<Boolean> = _searching.asStateFlow()
 
+    /** 主列表排序方式，默认按入库时间（最新在前） */
+    private val _sortMode = MutableStateFlow(SortMode.RECENT)
+    val sortMode: StateFlow<SortMode> = _sortMode.asStateFlow()
+
+    fun setSortMode(mode: SortMode) {
+        _sortMode.value = mode
+    }
+
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
@@ -186,6 +194,8 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
                         repo.searchEntries(libId, q, onlyMeta)
                     }
                 }
+                // 排序随模式变化实时重排，不重新查库
+                .combine(_sortMode) { list, mode -> EntrySorter.sort(list, mode) }
                 .collect { _entries.value = it }
         }
     }

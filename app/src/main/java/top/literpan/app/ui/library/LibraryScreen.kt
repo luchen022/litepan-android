@@ -7,6 +7,12 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.FilterChip
+import androidx.compose.ui.graphics.Color
+import top.literpan.app.domain.EntrySorter
+import top.literpan.app.domain.SortMode
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -81,6 +87,7 @@ fun LibraryScreen(
     val workFilter by vm.workFilter.collectAsStateWithLifecycle()
     val detailActors by vm.detailActors.collectAsStateWithLifecycle()
     val detailGenres by vm.detailGenres.collectAsStateWithLifecycle()
+    val sortMode by vm.sortMode.collectAsStateWithLifecycle()
 
     val snackbar = remember { SnackbarHostState() }
     var showCreate by remember { mutableStateOf(false) }
@@ -187,6 +194,24 @@ fun LibraryScreen(
                     }
                 }
 
+                // 排序栏：横向可滚动，避免小屏挤爆
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SortMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = sortMode == mode,
+                            onClick = { vm.setSortMode(mode) },
+                            label = { Text(mode.label, fontSize = 12.sp) },
+                        )
+                    }
+                }
+
                 // 搜索栏：点搜索图标展开
                 if (showSearch) {
                     OutlinedTextField(
@@ -241,6 +266,7 @@ fun LibraryScreen(
                         items(entries, key = { it.id }) { entry ->
                             EntryCard(
                                 entry = entry,
+                                showRating = sortMode == SortMode.RATING,
                                 onClick = {
                                     detailEntry = entry
                                     vm.loadDetailRelations(entry.id)
@@ -358,7 +384,11 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun EntryCard(entry: MediaEntryEntity, onClick: () -> Unit) {
+private fun EntryCard(
+    entry: MediaEntryEntity,
+    showRating: Boolean,
+    onClick: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
@@ -401,6 +431,28 @@ private fun EntryCard(entry: MediaEntryEntity, onClick: () -> Unit) {
                     )
                 }
             }
+            // 按评分排序时把分数显示出来，否则看不出排序依据
+            if (showRating) {
+                val rating = EntrySorter.ratingOf(entry)
+                if (rating != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(5.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.72f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            "★ ${if (rating % 1.0 == 0.0) rating.toInt().toString() else String.format(java.util.Locale.US, "%.1f", rating)}",
+                            fontSize = 10.sp,
+                            color = Color.White,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
             if (entry.metaState == MediaEntryEntity.META_NONE) {
                 Box(
                     modifier = Modifier

@@ -145,4 +145,41 @@ class EntrySorterTest {
             assertEquals("${mode.label} 排序后数量应不变", 3, result.size)
         }
     }
+
+    @Test
+    fun `同一批数据换排序方式结果不同`() {
+        // 验证排序确实生效，不是摆设
+        val list = listOf(
+            entry("a", "Zulu", rating = 9.5, year = 2010, addedAt = 1),
+            entry("b", "Alpha", rating = 6.0, year = 2023, addedAt = 3),
+            entry("c", "Mike", rating = 8.0, year = 2015, addedAt = 2),
+        )
+        val byRating = EntrySorter.sort(list, SortMode.RATING).map { it.id }
+        val byTitle = EntrySorter.sort(list, SortMode.TITLE).map { it.id }
+        val byYear = EntrySorter.sort(list, SortMode.YEAR).map { it.id }
+        val byRecent = EntrySorter.sort(list, SortMode.RECENT).map { it.id }
+
+        assertEquals(listOf("a", "c", "b"), byRating)
+        assertEquals(listOf("b", "c", "a"), byTitle)
+        assertEquals(listOf("b", "c", "a"), byYear)
+        assertEquals(listOf("b", "c", "a"), byRecent)
+
+        // 四种排序不应全都相同
+        assertTrue("排序方式应当产生不同结果",
+            setOf(byRating, byTitle, byYear, byRecent).size > 1)
+    }
+
+    @Test
+    fun `排序不改变列表内容只改变顺序`() {
+        val list = listOf(
+            entry("a", "A", rating = 7.0),
+            entry("b", "B", rating = 9.0),
+            entry("c", "C", rating = 5.0),
+        )
+        SortMode.entries.forEach { mode ->
+            val sorted = EntrySorter.sort(list, mode)
+            assertEquals("${mode.label}: 元素集合应不变", list.map { it.id }.toSet(), sorted.map { it.id }.toSet())
+            assertEquals("${mode.label}: 数量应不变", 3, sorted.size)
+        }
+    }
 }
