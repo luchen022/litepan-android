@@ -30,21 +30,27 @@ object EntrySorter {
         return entries.sortedWith(comparator)
     }
 
-    private fun comparatorFor(mode: SortMode): Comparator<MediaEntryEntity> = when (mode) {
-        SortMode.RATING -> compareByDescending<MediaEntryEntity> { ratingOf(it) ?: -1.0 }
-            .thenBy { displayTitle(it) }
-            .thenBy { it.id }
+    private fun comparatorFor(mode: SortMode): Comparator<MediaEntryEntity> {
+        val byTitle = Comparator<MediaEntryEntity> { a, b ->
+            val cmp = collator.compare(displayTitle(a), displayTitle(b))
+            if (cmp != 0) cmp else a.id.compareTo(b.id)
+        }
+        return when (mode) {
+            SortMode.RATING ->
+                // 无评分当 -1，永远垫底，不会混进高分里
+                compareByDescending<MediaEntryEntity> { ratingOf(it) ?: -1.0 }
+                    .then(byTitle)
 
-        SortMode.TITLE -> Comparator { a, b ->
-            collator.compare(displayTitle(a), displayTitle(b))
-        }.thenBy { it.id }
+            SortMode.TITLE -> byTitle
 
-        SortMode.YEAR -> compareByDescending<MediaEntryEntity> { it.year ?: Int.MIN_VALUE }
-            .thenBy { displayTitle(it) }
-            .thenBy { it.id }
+            SortMode.YEAR ->
+                compareByDescending<MediaEntryEntity> { it.year ?: Int.MIN_VALUE }
+                    .then(byTitle)
 
-        SortMode.RECENT -> compareByDescending<MediaEntryEntity> { it.addedAt }
-            .thenBy { it.id }
+            SortMode.RECENT ->
+                compareByDescending<MediaEntryEntity> { it.addedAt }
+                    .thenBy { it.id }
+        }
     }
 
     /**
