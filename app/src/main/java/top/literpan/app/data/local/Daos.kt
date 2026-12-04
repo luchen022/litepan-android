@@ -46,6 +46,16 @@ interface DirDao {
     suspend fun getMeta(accountId: String, parentId: String): DirMetaEntity?
 
     /**
+     * 已拉取过列表的目录 id 集合。
+     *
+     * `dir_meta` 每个被拉取过的目录都有一行（含 fetchedAt），
+     * 这是判断「这个目录里有什么我到底知不知道」的唯一可靠依据。
+     * 不能只看 dir_entries 里有没有子行 —— 空目录不会有子行。
+     */
+    @Query("SELECT parentId FROM dir_meta WHERE accountId = :accountId")
+    suspend fun listedDirIds(accountId: String): List<String>
+
+    /**
      * 某个账号下**已知的全部目录**（parentId, itemId, name）。
      *
      * 只取 isDir=1 的行。dir_entries 里已经缓存了所有浏览过/扫描过的目录结构，

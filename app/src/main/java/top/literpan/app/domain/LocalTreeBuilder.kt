@@ -73,6 +73,9 @@ object LocalTreeBuilder {
      * @param dirs 本地已知的目录（dir_entries 里 isDir=1 的行）
      * @param files 本地已知的文件（dir_entries 里 isDir=0 的行）
      * @param ingestedByParent 每个目录里已入库的视频数（media_entries 按 remoteParentId 分组）
+     * @param listedDirIds **列表已拉取过**的目录 id（dir_meta 里有记录）。
+     *        这是「这个目录里有什么我到底知不知道」的唯一可靠依据 ——
+     *        不能看 dir_entries 里有没有子行，空目录本来就没有子行。
      * @param isMedia 判断文件名是否为可入库视频
      */
     fun build(
@@ -80,6 +83,7 @@ object LocalTreeBuilder {
         dirs: List<KnownDir>,
         files: List<KnownDir>,
         ingestedByParent: Map<String, Int>,
+        listedDirIds: Set<String>,
         isMedia: (String) -> Boolean,
     ): Result {
         // ---------- 1. 建树：从 rootId 出发只保留可达节点 ----------
@@ -143,10 +147,10 @@ object LocalTreeBuilder {
             var total = directMedia[dir.dirId] ?: 0
             var ingested = ingestedByParent[dir.dirId] ?: 0
             // 在 dir_entries 里有这个目录的直接内容记录，才叫「已知」
-            var known = dir.dirId in childrenOf || directMedia.containsKey(dir.dirId) ||
-                ingestedByParent.containsKey(dir.dirId)
-            // 自己不在 dir_entries 里 => 内容未知
-            var hasUnknown = !(dir.dirId in childrenOf || directMedia.containsKey(dir.dirId))
+            // 目录列表被拉取过 => 这个目录的直接内容已知
+            val selfListed = dir.dirId in listedDirIds
+            var known = selfListed || ingestedByParent.containsKey(dir.dirId)
+            var hasUnknown = !selfListed
 
             childrenOf[dir.dirId]?.forEach { child ->
                 val cs = states[child.itemId] ?: DirState()

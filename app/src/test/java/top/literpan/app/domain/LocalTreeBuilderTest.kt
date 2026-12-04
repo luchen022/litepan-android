@@ -28,6 +28,9 @@ class LocalTreeBuilderTest {
 
     private val isMedia: (String) -> Boolean = { it.endsWith(".mkv") || it.endsWith(".mp4") }
 
+    /** 大多数用例假设「目录列表都拉取过」，即内容全已知 */
+    private val LISTED_ALL: Set<String> = setOf("A", "A1", "A2", "A3", "L0", "L1", "L2", "L3", "L4", "B1", "B2", "B3", "X1")
+
     @Test
     fun `纯本地数据就能算出父目录的入库进度`() {
         // 目录结构：A -> A1..A3；A1 -> B1..B3
@@ -54,6 +57,7 @@ class LocalTreeBuilderTest {
             dirs = dirs,
             files = files,
             ingestedByParent = ingested,
+            listedDirIds = LISTED_ALL,
             isMedia = isMedia,
         )
 
@@ -84,7 +88,7 @@ class LocalTreeBuilderTest {
         val files = listOf(f("A1", "f1", "a.mkv"), f("X1", "f2", "b.mkv"))
         val ingested = emptyMap<String, Int>()
 
-        val result = LocalTreeBuilder.build("A", dirs, files, ingested, isMedia)
+        val result = LocalTreeBuilder.build("A", dirs, files, ingested, LISTED_ALL, isMedia)
         assertTrue("A1 应在结果里", "A1" in result.states)
         assertFalse("X1 不该在结果里", "X1" in result.states)
         assertEquals("只统计 A 子树", 1, result.states["A"]!!.total)
@@ -98,7 +102,7 @@ class LocalTreeBuilderTest {
             f("A", "n1", "info.nfo"),
             f("A", "p1", "poster.jpg"),
         )
-        val result = LocalTreeBuilder.build("A", dirs, files, emptyMap(), isMedia)
+        val result = LocalTreeBuilder.build("A", dirs, files, emptyMap(), LISTED_ALL, isMedia)
         assertEquals("只有 1 个是视频", 1, result.states["A"]!!.total)
     }
 
@@ -107,7 +111,7 @@ class LocalTreeBuilderTest {
         val dirs = listOf(d("root", "A"), d("A", "A1"))
         val files = listOf(f("A1", "v", "v.mkv"))
         val ingested = mapOf("A1" to 1)
-        val result = LocalTreeBuilder.build("A", dirs, files, ingested, isMedia)
+        val result = LocalTreeBuilder.build("A", dirs, files, ingested, LISTED_ALL, isMedia)
         // A 自己没有直接文件，但应汇总 A1 的
         assertEquals(1, result.states["A"]!!.total)
         assertEquals(1, result.states["A"]!!.ingested)
@@ -116,7 +120,7 @@ class LocalTreeBuilderTest {
 
     @Test
     fun `空目录结构返回空状态`() {
-        val result = LocalTreeBuilder.build("A", emptyList(), emptyList(), emptyMap(), isMedia)
+        val result = LocalTreeBuilder.build("A", emptyList(), emptyList(), emptyMap(), emptySet(), isMedia)
         // rootId 本身会被创建为一个节点
         assertTrue("至少有根节点", result.states.containsKey("A"))
         assertEquals(0, result.states["A"]!!.total)
@@ -130,7 +134,7 @@ class LocalTreeBuilderTest {
         }
         val files = listOf(f("L4", "v", "v.mkv"))
         val ingested = mapOf("L4" to 1)
-        val result = LocalTreeBuilder.build("L0", dirs, files, ingested, isMedia)
+        val result = LocalTreeBuilder.build("L0", dirs, files, ingested, LISTED_ALL, isMedia)
         for (i in 0..4) {
             assertEquals("L$i 应汇总到 1", 1, result.states["L$i"]!!.total)
             assertEquals("L$i 应入库 1", 1, result.states["L$i"]!!.ingested)
@@ -144,14 +148,14 @@ class LocalTreeBuilderTest {
         val files = listOf(f("A", "v", "v.mkv"))
         // 数据异常：入库数比视频数还多
         val ingested = mapOf("A" to 5)
-        val result = LocalTreeBuilder.build("A", dirs, files, ingested, isMedia)
+        val result = LocalTreeBuilder.build("A", dirs, files, ingested, LISTED_ALL, isMedia)
         assertTrue("异常数据仍判为全满，不该崩", result.states["A"]!!.fullyIngested)
     }
 
     @Test
     fun `重建出的目录列表包含父子关系`() {
         val dirs = listOf(d("root", "A"), d("A", "A1"))
-        val result = LocalTreeBuilder.build("A", dirs, emptyList(), emptyMap(), isMedia)
+        val result = LocalTreeBuilder.build("A", dirs, emptyList(), emptyMap(), LISTED_ALL, isMedia)
         val a1 = result.dirs.first { it.dirId == "A1" }
         assertEquals("A", a1.parentId)
         val root = result.dirs.first { it.dirId == "A" }
@@ -160,14 +164,18 @@ class LocalTreeBuilderTest {
 
     @Test
     fun `只扫描了一个子目录时父目录必须是部分扫描`() {
-        // 用户实际遇到的 bug 场景：
-        // A 下有 A1..A10，只进过 A1（A2..A10 从未浏览）
-        // A1 里的视频全入库了
-        val dirs = listOf(d("root", "A"), d("A", "A1"))
+        // 用户实际遇到的 bug 场景：A 下有 A1..A3，只进过 A1。
+        // A 的列表拉过 => dir_entries 里知道有 A1/A2/A3
+        // 但只有 A1 被进去过（dir_meta 有 A1），A2/A3 内容未知
+        val dirs = buildList {
+            add(d("root", "A"))
+            for (i in 1..3) add(d("A", "A$i"))
+        }
         val files = listOf(f("A1", "v1", "a.mkv"), f("A1", "v2", "b.mkv"))
         val ingested = mapOf("A1" to 2)
+        val listed = setOf("A", "A1")
 
-        val result = LocalTreeBuilder.build("A", dirs, files, ingested, isMedia)
+        val result = LocalTreeBuilder.build("A", dirs, files, ingested, listed, isMedia)
 
         val a1 = result.states["A1"]!!
         assertTrue("A1 自己已知且全入库", a1.fullyIngested)
@@ -186,7 +194,7 @@ class LocalTreeBuilderTest {
         val files = listOf(f("A1", "v1", "a.mkv"), f("A2", "v2", "b.mkv"))
         val ingested = mapOf("A1" to 1, "A2" to 1)
 
-        val result = LocalTreeBuilder.build("A", dirs, files, ingested, isMedia)
+        val result = LocalTreeBuilder.build("A", dirs, files, ingested, LISTED_ALL, isMedia)
         val a = result.states["A"]!!
         assertFalse("两个子目录都扫过，A 不该有未知分支", a.hasUnknown)
         assertTrue("A 应判为全部收录", a.fullyIngested)
@@ -194,13 +202,15 @@ class LocalTreeBuilderTest {
 
     @Test
     fun `部分子目录扫描且有未入库内容时为部分扫描`() {
-        val dirs = listOf(d("root", "A"), d("A", "A1"))
+        // A 下有 A1/A2；A1 进过且只入库一半，A2 从未进入
+        val dirs = listOf(d("root", "A"), d("A", "A1"), d("A", "A2"))
         val files = listOf(f("A1", "v1", "a.mkv"), f("A1", "v2", "b.mkv"))
-        val ingested = mapOf("A1" to 1)  // 只入库一半
+        val ingested = mapOf("A1" to 1)
+        val listed = setOf("A", "A1")
 
-        val result = LocalTreeBuilder.build("A", dirs, files, ingested, isMedia)
+        val result = LocalTreeBuilder.build("A", dirs, files, ingested, listed, isMedia)
         val a = result.states["A"]!!
-        assertTrue(a.hasUnknown)
+        assertTrue("A2 没进过，A 应有未知分支", a.hasUnknown)
         assertTrue(a.partiallyScanned)
         assertFalse(a.fullyIngested)
         assertFalse("已知部分也没入库完，不该是 noneIngested", a.noneIngested)
@@ -209,7 +219,7 @@ class LocalTreeBuilderTest {
     @Test
     fun `完全没扫描时不算部分扫描`() {
         // 只建了根节点，什么都没进过
-        val result = LocalTreeBuilder.build("A", emptyList(), emptyList(), emptyMap(), isMedia)
+        val result = LocalTreeBuilder.build("A", emptyList(), emptyList(), emptyMap(), emptySet(), isMedia)
         val a = result.states["A"]!!
         assertFalse("没任何内容时谈不上「部分扫描」", a.partiallyScanned)
         assertFalse(a.fullyIngested)

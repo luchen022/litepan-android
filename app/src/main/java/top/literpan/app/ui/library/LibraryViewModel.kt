@@ -459,12 +459,14 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             runCatching {
                 val dirs = dirRepo.allKnownDirs(lib.accountId)
                 val files = dirRepo.allKnownFiles(lib.accountId)
+                val listed = dirRepo.listedDirIds(lib.accountId).toSet()
                 val ingested = repo.countMediaByParent(lib.id)
                 LocalTreeBuilder.build(
                     rootId = lib.remoteRootId,
                     dirs = dirs,
                     files = files,
                     ingestedByParent = ingested,
+                    listedDirIds = listed,
                     isMedia = MediaFormats::isMedia,
                 ) to ingested
             }.onSuccess { (result, ingested) ->

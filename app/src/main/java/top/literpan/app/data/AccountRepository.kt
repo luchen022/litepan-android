@@ -163,6 +163,9 @@ class DirectoryRepository(
     /** 本地已知的全部文件 —— 用于统计每个目录有多少视频 */
     suspend fun allKnownFiles(accountId: String) = db.dirDao().allFiles(accountId)
 
+    /** 列表已拉取过的目录 id —— 判断「这个目录里有什么是否已知」 */
+    suspend fun listedDirIds(accountId: String) = db.dirDao().listedDirIds(accountId)
+
     /**
      * 加载目录。默认读数据库，不发请求。
      * 只有 forceRefresh=true（用户点刷新）或 meta 为 dirty / 不存在时才请求。
