@@ -13,6 +13,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.ui.graphics.Color
 import top.literpan.app.domain.EntrySorter
 import top.literpan.app.domain.SortMode
+import top.literpan.app.domain.SearchScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -219,15 +220,15 @@ fun LibraryScreen(
                         value = query,
                         onValueChange = { vm.setQuery(it) },
                         placeholder = {
-                            Text(
-                                if (searchScope.hasAny) {
-                                    "搜索" + SearchScope.Field.entries
-                                        .filter { searchScope.isOn(it) }
-                                        .joinToString("、") { it.label }
-                                } else {
-                                    "请先选择搜索范围"
-                                }
-                            )
+                            val hint = if (searchScope.hasAny) {
+                                val names = SearchScope.Field.entries
+                                    .filter { searchScope.isOn(it) }
+                                    .map { it.label }
+                                "搜索" + names.joinToString("、")
+                            } else {
+                                "请先选择搜索范围"
+                            }
+                            Text(hint)
                         },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         trailingIcon = {
