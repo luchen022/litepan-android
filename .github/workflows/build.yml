@@ -72,6 +72,26 @@ jobs:
           tail -n 40 test.log
           exit 0
 
+      # Room 生成的 schema 必须提交回仓库：
+      # 有历史 schema 后，Room 才能在编译期校验迁移完整性，
+      # 否则只能等运行时校验失败 —— 表现就是用户装上就闪退。
+      - name: Commit Room schemas
+        if: github.event_name != 'pull_request' && steps.tests.outputs.exit == '0'
+        run: |
+          if [ -d app/schemas ]; then
+            git config user.name "ci-bot"
+            git config user.email "ci-bot@users.noreply.github.com"
+            git add -f app/schemas
+            if ! git diff --cached --quiet; then
+              git commit -m "ci: 更新 Room schema [skip ci]"
+              git push origin HEAD:main || echo "::warning::schema 推送失败，需手动提交"
+            else
+              echo "schema 无变化"
+            fi
+          else
+            echo "::warning::app/schemas 不存在，检查 room.schemaLocation"
+          fi
+
       # 测试失败时把报告推到 test-reports 分支，便于本地排查
       - name: Publish test failures
         if: steps.tests.outputs.exit != '' && steps.tests.outputs.exit != '0'
