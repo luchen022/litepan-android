@@ -53,6 +53,15 @@ object CrashLogger {
         val sw = StringWriter()
         PrintWriter(sw).use { throwable.printStackTrace(it) }
 
+        // 双写：文件 + SharedPreferences。
+        // 万一私有目录写失败，prefs 仍能保住最近一次堆栈。
+        runCatching {
+            context.getSharedPreferences("crash_log", Context.MODE_PRIVATE)
+                .edit()
+                .putString("last", sw.toString().take(4000))
+                .apply()
+        }
+
         val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         val header = buildString {
             append("\n========== $time ==========\n")
@@ -66,8 +75,13 @@ object CrashLogger {
     /** 读取最近的崩溃记录，没有则返回 null */
     fun read(context: Context): String? {
         val file = File(File(context.filesDir, "literpan"), FILE_NAME)
-        if (!file.exists()) return null
-        return runCatching { file.readText() }.getOrNull()?.takeIf { it.isNotBlank() }
+        val fromFile = runCatching { file.readText() }.getOrNull()?.takeIf { it.isNotBlank() }
+        if (fromFile != null) return fromFile
+        // 文件没有时读 prefs 兜底
+        return runCatching {
+            context.getSharedPreferences("crash_log", Context.MODE_PRIVATE)
+                .getString("last", null)
+        }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
     fun clear(context: Context) {
