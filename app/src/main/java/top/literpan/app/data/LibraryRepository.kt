@@ -1,5 +1,6 @@
 package top.literpan.app.data
 
+import android.graphics.Bitmap
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -18,7 +19,6 @@ import top.literpan.app.data.local.MediaEntryEntity.Companion.MEDIA_TV
 import top.literpan.app.data.local.MediaEntryEntity.Companion.MEDIA_UNKNOWN
 import top.literpan.app.domain.MediaFormats
 import top.literpan.app.domain.NfoData
-import top.literpan.app.data.player.FrameCapture
 import top.literpan.app.data.remote.SmallFileUploader
 import top.literpan.app.domain.NfoParser
 import top.literpan.app.domain.PlaybackProgress
@@ -415,21 +415,15 @@ class LibraryRepository(
         }
 
     /**
-     * 从视频截一帧，生成竖版 + 横版海报。
+     * 保存播放页截下来的两张海报。
      *
-     * 流程：
-     * 1. 用 FrameCapture 从视频取当前帧（原始分辨率）
-     * 2. 裁出 2:3 和 16:9，存到条目自己的目录（**立即本地生效**）
-     * 3. 竖版写进 posterLocalPath，横版写进 fanartLocalPath
-     * 4. 若要求上传，把两张图传到视频所在网盘目录
-     *
-     * 为什么先落本地再上传：上传可能失败（网络、签名、凭证），
-     * 但用户至少能立刻看到海报，不是等半天什么都没发生。
+     * 抓帧和裁剪在播放页做完了（画面就在屏幕上，PixelCopy 直接读像素），
+     * 这里只负责落盘和（可选）上传，不再碰视频源。
      */
-    suspend fun capturePoster(
+    suspend fun saveCapturedPosters(
         entryId: String,
-        videoUrl: String,
-        positionMs: Long,
+        portrait: android.graphics.Bitmap,
+        landscape: android.graphics.Bitmap,
         uploadToCloud: Boolean,
     ): CaptureResult = withContext(Dispatchers.IO) {
         val entry = db.libraryDao().getEntry(entryId)
@@ -438,62 +432,37 @@ class LibraryRepository(
         val dir = entryDir(entry.libraryId, entryId)
         dir.mkdirs()
 
-        val baseName = entry.remoteFileName.ifBlank { "video" }
+        val baseName = entry.remoteFileName.substringBeforeLast('.', entry.remoteFileName)
+            .ifBlank { "video" }
 
-        // 优先用 115 原始直链，而不是播放用的本地代理地址。
-        // MediaMetadataRetriever 对代理的 chunked 流支持不好，
-        // 直链是标准 HTTP 文件，取帧成功率高得多。
-        // UA 必须和访问 115 时一致，直链才不会被 403
-        val ua = runCatching { accounts.currentUserAgent() }.getOrDefault("")
-        suspend fun tryCapture(url: String) = FrameCapture().capturePosters(
-            context = appContext,
-            videoUrl = url,
-            positionMs = positionMs,
-            outputDir = dir,
-            baseName = baseName,
-            userAgent = ua,
-        )
+        val portraitFile = File(dir, "$baseName-poster.jpg")
+        val landscapeFile = File(dir, "$baseName-fanart.jpg")
 
-        // 用条目的 pickCode 换 115 直链。UA 必须和播放时一致，否则 115 拒
-        val direct = runCatching {
-            val pc = entry.pickCode
-            if (pc.isNullOrBlank()) {
-                null
-            } else {
-                accounts.apiFor(entry.accountId)
-                    .resolveDownloadUrl(pc, ua, entry.remoteFileName)
-                    .url
-            }
-        }.getOrNull()
-        var capture = if (direct != null) tryCapture(direct) else null
-        // 直链失败再退回代理地址试一次
-        if (capture !is FrameCapture.Result.Success) {
-            capture = tryCapture(videoUrl)
-        }
+        val ok = runCatching {
+            portraitFile.outputStream().use { portrait.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            landscapeFile.outputStream().use { landscape.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        }.isSuccess
 
-        val success = capture as? FrameCapture.Result.Success
-            ?: return@withContext CaptureResult.Failure(
-                (capture as? FrameCapture.Result.Failure)?.reason ?: "截取失败"
-            )
-        val portrait = success.portrait
-        val landscape = success.landscape
+        portrait.recycle()
+        landscape.recycle()
 
-        // 本地立即生效：让详情页马上能看到
+        if (!ok) return@withContext CaptureResult.Failure("保存图片失败，可能是存储空间不足")
+
+        // 本地立即生效：详情页马上能看到
         db.libraryDao().upsertEntry(
             entry.copy(
-                posterLocalPath = portrait.absolutePath,
-                fanartLocalPath = landscape.absolutePath,
+                posterLocalPath = portraitFile.absolutePath,
+                fanartLocalPath = landscapeFile.absolutePath,
             )
         )
 
-        // 上传到视频同目录（可选）
         val uploadNote = if (uploadToCloud) {
-            uploadPosters(entry, portrait, landscape)
+            uploadPosters(entry, portraitFile, landscapeFile)
         } else null
 
         CaptureResult.Success(
-            portraitPath = portrait.absolutePath,
-            landscapePath = landscape.absolutePath,
+            portraitPath = portraitFile.absolutePath,
+            landscapePath = landscapeFile.absolutePath,
             uploadNote = uploadNote,
         )
     }

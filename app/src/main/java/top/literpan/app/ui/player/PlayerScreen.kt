@@ -65,6 +65,10 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import top.literpan.app.AppContainer
+import android.graphics.Bitmap
+import top.literpan.app.data.player.Crop
+import top.literpan.app.data.player.SurfaceCapture
+import top.literpan.app.domain.PosterCrop
 import top.literpan.app.domain.PlaybackProgress
 import top.literpan.app.domain.PlayerGesture
 
@@ -109,9 +113,17 @@ fun PlayerScreen(
      * 传当前播放位置和视频地址，由上层负责「解码 → 裁剪 → 存本地 → 上传网盘」。
      * 播放页只管发起，不碰文件系统与网络 —— 那属于数据层的事。
      */
+    /**
+     * 请求截取当前画面做海报。
+     *
+     * 抓帧和裁剪在播放页内部完成 —— 画面就在屏幕上，
+     * 用 PixelCopy 直接读像素即可，不需要再发网络请求或重新解码。
+     *
+     * 回调只负责「存盘 + 上传」，不碰视频源。
+     */
     onCapturePoster: ((
-        positionMs: Long,
-        videoUrl: String,
+        portrait: Bitmap,
+        landscape: Bitmap,
         onResult: (String) -> Unit,
     ) -> Unit)? = null,
     /** 请求进小窗（画中画）。为 null 表示当前环境不支持 */
@@ -144,6 +156,10 @@ fun PlayerScreen(
 
     // 顶部栏跟随 PlayerView 控制器一起显示/隐藏
     var controlsVisible by remember { mutableStateOf(true) }
+
+    // 留着抓帧用：截图就是读这个 View 当前显示的像素
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+    val captureScope = rememberCoroutineScope()
 
     // 截图中，避免重复点击
     var capturing by remember { mutableStateOf(false) }
@@ -305,6 +321,7 @@ fun PlayerScreen(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     PlayerView(ctx).apply {
+                        playerViewRef = this
                         this.player = exo
                         useController = true
                         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -561,12 +578,32 @@ fun PlayerScreen(
                             if (capturing) return@TextButton
                             capturing = true
                             captureMessage = "正在截取…"
-                            onCapturePoster(
-                                player?.currentPosition ?: 0L,
-                                playUrl.orEmpty(),
-                            ) { message ->
-                                captureMessage = message
-                                capturing = false
+                            captureScope.launch {
+                                val view = playerViewRef
+                                if (view == null) {
+                                    captureMessage = "播放器未就绪"
+                                    capturing = false
+                                    return@launch
+                                }
+                                val frame = SurfaceCapture.capture(view)
+                                if (frame == null) {
+                                    captureMessage = "画面抓取失败，请稍后再试"
+                                    capturing = false
+                                    return@launch
+                                }
+                                // 裁两种版式：竖版 2:3、横版 16:9
+                                val portrait = Crop.crop(frame, PosterCrop.Style.PORTRAIT)
+                                val landscape = Crop.crop(frame, PosterCrop.Style.LANDSCAPE)
+                                frame.recycle()
+                                if (portrait == null || landscape == null) {
+                                    captureMessage = "裁剪失败"
+                                    capturing = false
+                                    return@launch
+                                }
+                                onCapturePoster(portrait, landscape) { message ->
+                                    captureMessage = message
+                                    capturing = false
+                                }
                             }
                         },
                     ) {

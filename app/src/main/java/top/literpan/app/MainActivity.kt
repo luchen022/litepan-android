@@ -149,13 +149,13 @@ private fun AppRoot(
                 }
             },
             onCapturePoster = if (captureEntryId != null) {
-                { positionMs, videoUrl, onResult ->
+                { portrait, landscape, onResult ->
                     scope.launch {
-                        val result = container.libraryRepository.capturePoster(
+                        val result = container.libraryRepository.saveCapturedPosters(
                             entryId = captureEntryId,
-                            videoUrl = videoUrl,
-                            positionMs = positionMs,
-                            // 截图同时上传到视频同目录
+                            portrait = portrait,
+                            landscape = landscape,
+                            // 同时上传到视频同目录
                             uploadToCloud = true,
                         )
                         onResult(
@@ -163,7 +163,7 @@ private fun AppRoot(
                                 is CaptureResult.Success ->
                                     "海报已保存" + (result.uploadNote?.let { "，$it" } ?: "")
                                 is CaptureResult.Failure ->
-                                    "截图失败：${result.reason}"
+                                    "保存失败：${result.reason}"
                             }
                         )
                     }
