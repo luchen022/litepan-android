@@ -9,6 +9,8 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
@@ -278,9 +280,7 @@ class Pan115Api(
             val reqBuilder = Request.Builder()
                 .url(url)
                 .put(
-                    okhttp3.RequestBody.create(
-                        okhttp3.MediaType.parse(contentType), fileBytes,
-                    )
+                    fileBytes.toRequestBody(contentType.toMediaType())
                 )
                 .header("Date", date)
                 .header("Content-Type", contentType)
