@@ -292,7 +292,16 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     fun createLibrary(name: String, accountId: String, remoteRootId: String) {
         viewModelScope.launch {
             runCatching { repo.createLibrary(name, accountId, remoteRootId) }
-                .onSuccess { _selectedLibraryId.value = it.id }
+                .onSuccess { created ->
+                    // 等库列表 Flow 把新库推上来再切换选中，
+                    // 否则会在同一次重组里既改 libraries 又改 selectedId，
+                    // 组合函数可能读到「选中的库还不在列表里」的中间态。
+                    val known = libraries.value.any { it.id == created.id }
+                    if (!known) {
+                        kotlinx.coroutines.delay(50)
+                    }
+                    _selectedLibraryId.value = created.id
+                }
                 .onFailure { _message.value = "创建库失败：${it.message}" }
         }
     }
@@ -882,10 +891,41 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         episode: Int?,
         plot: String,
         actors: List<Pair<String, String>>,
+        originalTitle: String = "",
+        director: String = "",
+        genres: List<String> = emptyList(),
+        rating: Double? = null,
+        runtimeMinutes: Int? = null,
+        premiered: String = "",
+        studio: String = "",
+        countryCode: String = "",
+        mpaa: String = "",
+        tagline: String = "",
+        trailer: String = "",
     ) {
         viewModelScope.launch {
             runCatching {
-                repo.saveManualMeta(entryId, title, year, mediaType, season, episode, plot, actors)
+                repo.saveManualMeta(
+                    entryId = entryId,
+                    title = title,
+                    year = year,
+                    mediaType = mediaType,
+                    season = season,
+                    episode = episode,
+                    plot = plot,
+                    actors = actors,
+                    originalTitle = originalTitle,
+                    director = director,
+                    genres = genres,
+                    rating = rating,
+                    runtimeMinutes = runtimeMinutes,
+                    premiered = premiered,
+                    studio = studio,
+                    countryCode = countryCode,
+                    mpaa = mpaa,
+                    tagline = tagline,
+                    trailer = trailer,
+                )
             }.onSuccess { _message.value = "信息已保存" }
                 .onFailure { _message.value = "保存失败：${it.message}" }
         }

@@ -25,6 +25,8 @@ class LiterpanApp : Application() {
         super.onCreate()
         // 尽早安装：release 包出事时靠这个记录日志
         top.literpan.app.data.CrashLogger.install(this)
+        // ANR 兜底：系统因卡死杀进程时没有 exception，只能靠心跳检测留痕
+        top.literpan.app.data.CrashLogger.installAnrWatchdog(this)
         container = AppContainer(this)
         // 启动时修复旧版本遗留的"伪空目录"，让它们下次进入自动重拉
         container.repairEmptyDirsOnStart()

@@ -27,6 +27,12 @@ object CrashLogger {
     @Volatile
     private var installed = false
 
+    @Volatile
+    private var anrInstalled = false
+
+    /** 主线程超过这个时长没心跳就认为卡死（系统 ANR 阈值通常 5 秒） */
+    private const val ANR_THRESHOLD_MS = 5000L
+
     fun install(context: Context) {
         if (installed) return
         installed = true
@@ -72,6 +78,87 @@ object CrashLogger {
         file.appendText(header + sw.toString())
     }
 
+    // ---------------------------------------------------------------- ANR 检测
+
+    /**
+     * 主线程卡死检测。
+     *
+     * 系统因为 ANR 直接杀进程时**不会有任何 exception**，
+     * 默认的 UncaughtExceptionHandler 完全抓不到 ——
+     * 用户看到的只是「闪退了，也没有日志」。
+     *
+     * 做法：主线程每 1 秒打一次心跳，另开线程检查心跳年龄。
+     * 超过 5 秒没跳动就记一条 ANR 记录（含当时的调用栈快照），
+     * 用户下次进来能在设置页看到「卡死在哪个操作」。
+     */
+    fun installAnrWatchdog(context: Context) {
+        if (anrInstalled) return
+        anrInstalled = true
+        val appContext = context.applicationContext
+
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        @Volatile var lastBeat = android.os.SystemClock.uptimeMillis()
+
+        // 主线程心跳：只要消息循环还活着，这个就会一直排队执行
+        val beat = object : Runnable {
+            override fun run() {
+                lastBeat = android.os.SystemClock.uptimeMillis()
+                mainHandler.postDelayed(this, 1000)
+            }
+        }
+        mainHandler.post(beat)
+
+        // 监控线程：主线程卡住时它仍在跑，能抓到现场
+        Thread {
+            while (true) {
+                try {
+                    Thread.sleep(2000)
+                } catch (e: InterruptedException) {
+                    return@Thread
+                }
+                val idle = android.os.SystemClock.uptimeMillis() - lastBeat
+                if (idle > ANR_THRESHOLD_MS) {
+                    runCatching { writeAnr(appContext, idle) }
+                    // 记完等一会儿再继续，避免刷满文件
+                    try {
+                        Thread.sleep(10_000)
+                    } catch (e: InterruptedException) {
+                        return@Thread
+                    }
+                }
+            }
+        }.apply {
+            name = "anr-watchdog"
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun writeAnr(context: Context, idleMs: Long) {
+        val dir = File(context.filesDir, "literpan").apply { mkdirs() }
+        val file = File(dir, FILE_NAME)
+
+        val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val header = buildString {
+            append("\n========== $time ==========\n")
+            append("类型: ANR（主线程卡死 $idleMs 毫秒，系统可能已杀进程）\n")
+            append("device: ${Build.MANUFACTURER} ${Build.MODEL} (API ${Build.VERSION.SDK_INT})\n")
+            append("app: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n")
+        }
+
+        // 主线程堆栈：从当前线程组里找 Looper 线程
+        val mainThread = android.os.Looper.getMainLooper().thread
+        val stack = mainThread.stackTrace.joinToString("\n") { "    at $it" }
+        file.appendText(header + stack + "\n")
+
+        runCatching {
+            context.getSharedPreferences("crash_log", Context.MODE_PRIVATE)
+                .edit()
+                .putString("last", header + stack)
+                .apply()
+        }
+    }
+
     /** 读取最近的崩溃记录，没有则返回 null */
     fun read(context: Context): String? {
         val file = File(File(context.filesDir, "literpan"), FILE_NAME)
@@ -88,5 +175,13 @@ object CrashLogger {
         val dir = File(context.filesDir, "literpan")
         runCatching { File(dir, FILE_NAME).delete() }
         runCatching { File(dir, "$FILE_NAME.1").delete() }
+        // **必须一起清 prefs**。read() 在文件为空时会读 prefs 兜底，
+        // 只删文件的话清完再看记录又回来了 —— 之前就是这样。
+        runCatching {
+            context.getSharedPreferences("crash_log", Context.MODE_PRIVATE)
+                .edit()
+                .remove("last")
+                .apply()
+        }
     }
 }

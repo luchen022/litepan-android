@@ -361,6 +361,17 @@ class LibraryRepository(
         episode: Int?,
         plot: String,
         actors: List<Pair<String, String>>,
+        originalTitle: String = "",
+        director: String = "",
+        genres: List<String> = emptyList(),
+        rating: Double? = null,
+        runtimeMinutes: Int? = null,
+        premiered: String = "",
+        studio: String = "",
+        countryCode: String = "",
+        mpaa: String = "",
+        tagline: String = "",
+        trailer: String = "",
     ): NfoData = withContext(Dispatchers.IO) {
         val entry = db.libraryDao().getEntry(entryId)
             ?: throw IllegalStateException("条目不存在")
@@ -370,6 +381,17 @@ class LibraryRepository(
             mediaType = mediaType,
             plot = plot,
             actors = actors,
+            originalTitle = originalTitle,
+            director = director,
+            genres = genres,
+            rating = rating,
+            runtimeMinutes = runtimeMinutes,
+            premiered = premiered,
+            studio = studio,
+            countryCode = countryCode,
+            mpaa = mpaa,
+            tagline = tagline,
+            trailer = trailer,
         )
         val parsed = NfoParser.parse(nfoText)
         val dir = entryDir(entry.libraryId, entryId)
@@ -416,15 +438,43 @@ class LibraryRepository(
         val dir = entryDir(entry.libraryId, entryId)
         dir.mkdirs()
 
-        val pair = FrameCapture().capturePosters(
+        val baseName = entry.remoteFileName.ifBlank { "video" }
+
+        // 优先用 115 原始直链，而不是播放用的本地代理地址。
+        // MediaMetadataRetriever 对代理的 chunked 流支持不好，
+        // 直链是标准 HTTP 文件，取帧成功率高得多。
+        suspend fun tryCapture(url: String) = FrameCapture().capturePosters(
             context = appContext,
-            videoUrl = videoUrl,
+            videoUrl = url,
             positionMs = positionMs,
             outputDir = dir,
-            baseName = entry.remoteFileName.ifBlank { "video" },
-        ) ?: return@withContext CaptureResult.Failure("截取失败，视频可能不支持该时间点")
+            baseName = baseName,
+        )
 
-        val (portrait, landscape) = pair
+        // 用条目的 pickCode 换 115 直链。UA 必须和播放时一致，否则 115 拒
+        val direct = runCatching {
+            val pc = entry.pickCode
+            if (pc.isNullOrBlank()) {
+                null
+            } else {
+                val ua = accounts.currentUserAgent()
+                accounts.apiFor(entry.accountId)
+                    .resolveDownloadUrl(pc, ua, entry.remoteFileName)
+                    .url
+            }
+        }.getOrNull()
+        var capture = if (direct != null) tryCapture(direct) else null
+        // 直链失败再退回代理地址试一次
+        if (capture !is FrameCapture.Result.Success) {
+            capture = tryCapture(videoUrl)
+        }
+
+        val success = capture as? FrameCapture.Result.Success
+            ?: return@withContext CaptureResult.Failure(
+                (capture as? FrameCapture.Result.Failure)?.reason ?: "截取失败"
+            )
+        val portrait = success.portrait
+        val landscape = success.landscape
 
         // 本地立即生效：让详情页马上能看到
         db.libraryDao().upsertEntry(

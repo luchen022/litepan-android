@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,6 +114,10 @@ fun PlayerScreen(
         videoUrl: String,
         onResult: (String) -> Unit,
     ) -> Unit)? = null,
+    /** 请求进小窗（画中画）。为 null 表示当前环境不支持 */
+    onEnterPip: (() -> Unit)? = null,
+    /** 当前处于小窗。所有自定义覆盖层都要隐藏，只留画面 */
+    pipMode: Boolean = false,
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -145,6 +150,12 @@ fun PlayerScreen(
     // 截图后的提示
     var captureMessage by remember { mutableStateOf<String?>(null) }
 
+    /** 手势锁定：锁定后左右/上下滑动都不生效，防误触 */
+    var gestureLocked by remember { mutableStateOf(false) }
+
+    /** 小窗播放状态。进 PiP 后播放器由系统接管渲染，这里只记状态 */
+    var inPip by remember { mutableStateOf(false) }
+
     /**
      * 记录最新进度。
      *
@@ -155,6 +166,9 @@ fun PlayerScreen(
     val tickerScope = rememberCoroutineScope()
     var tickerJob by remember { mutableStateOf<Job?>(null) }
     val hintScope = rememberCoroutineScope()
+
+    // View 层的 onTouch 闭包里必须读这个，否则锁定状态读不到最新值
+    val lockedState = rememberUpdatedState(gestureLocked)
 
     // 系统返回键：只退出播放，不退出应用
     BackHandler { onExit() }
@@ -320,6 +334,11 @@ fun PlayerScreen(
                             private var preview = 0L
 
                             override fun onTouch(v: View, event: MotionEvent): Boolean {
+                                // 锁定时完全不响应手势：点按照常开关控制器，
+                                // 但不允许拖动改亮度/音量/进度。
+                                // 用 rememberUpdatedState 包过的值：
+                                // onTouch 是 View 层闭包，直接读 Compose state 可能拿到旧值
+                                if (lockedState.value) return false
                                 when (event.actionMasked) {
                                     MotionEvent.ACTION_DOWN -> {
                                         downX = event.x
@@ -512,7 +531,7 @@ fun PlayerScreen(
 
         // 顶部栏：跟控制器一起显隐
         AnimatedVisibility(
-            visible = controlsVisible,
+            visible = controlsVisible && !pipMode,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopStart),
@@ -554,6 +573,30 @@ fun PlayerScreen(
                         Text(
                             if (capturing) "截图中" else "截图",
                             color = if (capturing) Color(0xFF999999) else Color(0xFFCCCCCC),
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+                TextButton(onClick = { gestureLocked = !gestureLocked }) {
+                    Text(
+                        if (gestureLocked) "已锁定" else "锁定",
+                        color = if (gestureLocked) Color(0xFFFFD54F) else Color(0xFFCCCCCC),
+                        fontSize = 13.sp,
+                    )
+                }
+                if (onEnterPip != null) {
+                    TextButton(
+                        onClick = {
+                            if (!inPip) {
+                                onEnterPip()
+                                inPip = true
+                            }
+                        },
+                        enabled = !inPip,
+                    ) {
+                        Text(
+                            if (inPip) "小窗中" else "小窗",
+                            color = if (inPip) Color(0xFF999999) else Color(0xFFCCCCCC),
                             fontSize = 13.sp,
                         )
                     }

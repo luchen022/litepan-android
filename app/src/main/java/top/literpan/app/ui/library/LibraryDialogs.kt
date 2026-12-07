@@ -10,6 +10,9 @@ import androidx.compose.material3.ListItem
 import androidx.compose.ui.text.font.FontWeight
 import top.literpan.app.data.local.LibraryEntity
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -53,9 +56,13 @@ fun CreateLibraryDialog(
     var selectedAccountId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        val list = container.accountRepository.accounts()
-        accounts = list
-        selectedAccountId = list.firstOrNull()?.id
+        // 读数据库可能抛异常（磁盘 IO、库损坏）。放在 LaunchedEffect 里
+        // 不捕获会直接崩掉主线程协程 —— 表现就是点「新建库」瞬间闪退。
+        runCatching { container.accountRepository.accounts() }
+            .onSuccess { list ->
+                accounts = list
+                selectedAccountId = list.firstOrNull()?.id
+            }
     }
 
     AlertDialog(
@@ -150,17 +157,72 @@ private fun NfoInputDialog(entry: MediaEntryEntity, vm: LibraryViewModel, onDism
 @Composable
 fun ManualMetaDialog(entry: MediaEntryEntity, vm: LibraryViewModel, onDismiss: () -> Unit) {
     var title by remember { mutableStateOf(entry.title.ifBlank { entry.remoteFileName }) }
+    var originalTitle by remember { mutableStateOf(entry.originalTitle) }
     var year by remember { mutableStateOf(entry.year?.toString().orEmpty()) }
     var plot by remember { mutableStateOf(entry.plot) }
     var isTv by remember { mutableStateOf(entry.mediaType == MediaEntryEntity.MEDIA_TV) }
     var season by remember { mutableStateOf(entry.season?.toString().orEmpty()) }
     var episode by remember { mutableStateOf(entry.episode?.toString().orEmpty()) }
 
+    // 之前只能改标题/年份/简介，演员类型导演全都没法填。
+    // 这些字段数据库里本来都有独立列和关联表，只是 UI 没暴露。
+    var director by remember { mutableStateOf(entry.director) }
+    var rating by remember { mutableStateOf(entry.rating?.toString().orEmpty()) }
+    var runtime by remember { mutableStateOf(entry.runtimeMinutes?.toString().orEmpty()) }
+    var premiered by remember { mutableStateOf(entry.premiered) }
+    var studio by remember { mutableStateOf(entry.studio) }
+    var countryCode by remember { mutableStateOf(entry.countryCode) }
+    var mpaa by remember { mutableStateOf(entry.mpaa) }
+    var tagline by remember { mutableStateOf(entry.tagline) }
+    var trailer by remember { mutableStateOf(entry.trailer) }
+
+    // 演员和类型是关联表，从 VM 的详情关联数据里取初值
+    val existingActors by vm.detailActors.collectAsStateWithLifecycle()
+    val existingGenres by vm.detailGenres.collectAsStateWithLifecycle()
+
+    // 演员用「名字|角色」一行一个，比一堆输入框好用。
+    // 用 remember(key) 绑定数据：关联数据是异步拉的，
+    // 首次组合时还是空列表，数据到达后要靠 key 变化重新初始化。
+    // 用户已经开始打字（dirty）就不再覆盖，避免把输入冲掉。
+    var actorsDirty by remember { mutableStateOf(false) }
+    var genresDirty by remember { mutableStateOf(false) }
+
+    var actorsText by remember {
+        mutableStateOf(
+            existingActors.joinToString("\n") { a ->
+                if (a.role.isBlank()) a.name else "${a.name}|${a.role}"
+            }
+        )
+    }
+    var genresText by remember {
+        mutableStateOf(existingGenres.joinToString(", "))
+    }
+
+    // 关联数据是异步到达的。只在用户还没动过输入框时才回填，
+    // 否则会把已经打好的内容冲掉。
+    LaunchedEffect(existingActors) {
+        if (!actorsDirty && existingActors.isNotEmpty()) {
+            actorsText = existingActors.joinToString("\n") { a ->
+                if (a.role.isBlank()) a.name else "${a.name}|${a.role}"
+            }
+        }
+    }
+    LaunchedEffect(existingGenres) {
+        if (!genresDirty && existingGenres.isNotEmpty()) {
+            genresText = existingGenres.joinToString(", ")
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("填写信息") },
+        title = { Text("编辑信息") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -169,11 +231,74 @@ fun ManualMetaDialog(entry: MediaEntryEntity, vm: LibraryViewModel, onDismiss: (
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
-                    value = year,
-                    onValueChange = { year = it.filter { c -> c.isDigit() } },
-                    label = { Text("年份") },
+                    value = originalTitle,
+                    onValueChange = { originalTitle = it },
+                    label = { Text("原始标题") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = year,
+                        onValueChange = { year = it.filter { c -> c.isDigit() } },
+                        label = { Text("年份") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = premiered,
+                        onValueChange = { premiered = it },
+                        label = { Text("上映日期") },
+                        singleLine = true,
+                        placeholder = { Text("2024-01-01") },
+                        modifier = Modifier.weight(1f),
+                    )
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = rating,
+                        onValueChange = { rating = it.filter { c -> c.isDigit() || c == '.' } },
+                        label = { Text("评分") },
+                        singleLine = true,
+                        placeholder = { Text("8.5") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = runtime,
+                        onValueChange = { runtime = it.filter { c -> c.isDigit() } },
+                        label = { Text("时长(分钟)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                )
+                OutlinedTextField(
+                    value = director,
+                    onValueChange = { director = it },
+                    label = { Text("导演") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = genresText,
+                    onValueChange = {
+                        genresText = it
+                        genresDirty = true
+                    },
+                    label = { Text("类型") },
+                    singleLine = true,
+                    placeholder = { Text("动作, 科幻（逗号分隔）") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = actorsText,
+                    onValueChange = {
+                        actorsText = it
+                        actorsDirty = true
+                    },
+                    label = { Text("演员") },
+                    placeholder = { Text("张三|主角\n李四|配角\n一行一个，竖线后可写角色") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = isTv, onCheckedChange = { isTv = it })
@@ -204,20 +329,90 @@ fun ManualMetaDialog(entry: MediaEntryEntity, vm: LibraryViewModel, onDismiss: (
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 3,
                 )
+                OutlinedTextField(
+                    value = tagline,
+                    onValueChange = { tagline = it },
+                    label = { Text("一句话简介") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = studio,
+                        onValueChange = { studio = it },
+                        label = { Text("出品方") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = countryCode,
+                        onValueChange = { countryCode = it },
+                        label = { Text("国家") },
+                        singleLine = true,
+                        placeholder = { Text("CN") },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = mpaa,
+                        onValueChange = { mpaa = it },
+                        label = { Text("分级") },
+                        singleLine = true,
+                        placeholder = { Text("PG-13") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = trailer,
+                        onValueChange = { trailer = it },
+                        label = { Text("预告片") },
+                        singleLine = true,
+                        modifier = Modifier.weight(2f),
+                    )
+                }
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
+                    val actors = actorsText.lines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .map { line ->
+                            if (line.contains("|")) {
+                                line.substringBefore("|").trim() to line.substringAfter("|").trim()
+                            } else {
+                                line to ""
+                            }
+                        }
+                    val genres = genresText.split(",", "，", "、")
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+
                     vm.saveManualMeta(
                         entryId = entry.id,
                         title = title,
                         year = year.toIntOrNull(),
-                        mediaType = if (isTv) MediaEntryEntity.MEDIA_TV else MediaEntryEntity.MEDIA_MOVIE,
+                        mediaType = if (isTv) {
+                            MediaEntryEntity.MEDIA_TV
+                        } else {
+                            MediaEntryEntity.MEDIA_MOVIE
+                        },
                         season = season.toIntOrNull(),
                         episode = episode.toIntOrNull(),
                         plot = plot,
-                        actors = emptyList(),
+                        actors = actors,
+                        originalTitle = originalTitle,
+                        director = director,
+                        genres = genres,
+                        rating = rating.toDoubleOrNull(),
+                        runtimeMinutes = runtime.toIntOrNull(),
+                        premiered = premiered,
+                        studio = studio,
+                        countryCode = countryCode,
+                        mpaa = mpaa,
+                        tagline = tagline,
+                        trailer = trailer,
                     )
                     onDismiss()
                 },

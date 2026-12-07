@@ -95,25 +95,86 @@ object NfoParser {
     }
 
     /** 生成标准 NFO 文本。手动填写走这条，保证与上传 NFO 的数据形态一致。 */
+    /**
+     * 生成 NFO。
+     *
+     * 手填信息要能覆盖 NFO 里的常见字段，否则用户只能改标题年份、
+     * 演员导演类型全都没法补 —— 这是之前的实际缺陷。
+     */
     fun build(
         title: String,
         year: Int?,
         mediaType: String,
         plot: String,
         actors: List<Pair<String, String>>,
+        originalTitle: String = "",
+        director: String = "",
+        genres: List<String> = emptyList(),
+        rating: Double? = null,
+        runtimeMinutes: Int? = null,
+        premiered: String = "",
+        studio: String = "",
+        countryCode: String = "",
+        mpaa: String = "",
+        tagline: String = "",
+        setNames: List<String> = emptyList(),
+        trailer: String = "",
     ): String {
         val root = if (mediaType == "tv") "tvshow" else "movie"
         val sb = StringBuilder()
         sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
         sb.append("<$root>\n")
         sb.append("  <title>").append(escape(title)).append("</title>\n")
+        if (originalTitle.isNotBlank()) {
+            sb.append("  <originaltitle>").append(escape(originalTitle)).append("</originaltitle>\n")
+        }
         if (year != null) sb.append("  <year>").append(year).append("</year>\n")
+        if (premiered.isNotBlank()) {
+            sb.append("  <premiered>").append(escape(premiered)).append("</premiered>\n")
+        }
         if (plot.isNotBlank()) sb.append("  <plot>").append(escape(plot)).append("</plot>\n")
+        if (tagline.isNotBlank()) {
+            sb.append("  <tagline>").append(escape(tagline)).append("</tagline>\n")
+        }
+        if (rating != null) {
+            sb.append("  <rating>").append(rating).append("</rating>\n")
+        }
+        if (runtimeMinutes != null) {
+            sb.append("  <runtime>").append(runtimeMinutes).append("</runtime>\n")
+        }
+        if (director.isNotBlank()) {
+            sb.append("  <director>").append(escape(director)).append("</director>\n")
+        }
+        if (studio.isNotBlank()) {
+            sb.append("  <studio>").append(escape(studio)).append("</studio>\n")
+        }
+        if (countryCode.isNotBlank()) {
+            sb.append("  <countrycode>").append(escape(countryCode)).append("</countrycode>\n")
+        }
+        if (mpaa.isNotBlank()) {
+            sb.append("  <mpaa>").append(escape(mpaa)).append("</mpaa>\n")
+        }
+        if (trailer.isNotBlank()) {
+            sb.append("  <trailer>").append(escape(trailer)).append("</trailer>\n")
+        }
+        // 类型：Kodi 用多个 <genre> 并列
+        genres.map { it.trim() }.filter { it.isNotEmpty() }.forEach { g ->
+            sb.append("  <genre>").append(escape(g)).append("</genre>\n")
+        }
+        setNames.map { it.trim() }.filter { it.isNotEmpty() }.forEach { st ->
+            sb.append("  <set>\n")
+            sb.append("    <name>").append(escape(st)).append("</name>\n")
+            sb.append("  </set>\n")
+        }
         actors.forEachIndexed { index, (name, role) ->
             if (name.isBlank()) return@forEachIndexed
+            // 支持 "名字|角色" 的简写：用户填一个字段就能带角色
+            val n = name.substringBefore("|").trim()
+            val r = if (name.contains("|")) name.substringAfter("|").trim() else role.trim()
+            if (n.isBlank()) return@forEachIndexed
             sb.append("  <actor>\n")
-            sb.append("    <name>").append(escape(name)).append("</name>\n")
-            if (role.isNotBlank()) sb.append("    <role>").append(escape(role)).append("</role>\n")
+            sb.append("    <name>").append(escape(n)).append("</name>\n")
+            if (r.isNotBlank()) sb.append("    <role>").append(escape(r)).append("</role>\n")
             sb.append("    <order>").append(index).append("</order>\n")
             sb.append("  </actor>\n")
         }

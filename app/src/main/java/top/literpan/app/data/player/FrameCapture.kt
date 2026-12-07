@@ -21,6 +21,17 @@ import java.io.File
  */
 class FrameCapture {
 
+    sealed interface Result {
+        data class Success(
+            val portrait: File,
+            val landscape: File,
+            val sourceWidth: Int,
+            val sourceHeight: Int,
+        ) : Result
+
+        data class Failure(val reason: String) : Result
+    }
+
     /**
      * 抓取指定时间点的一帧，输出两种海报。
      *
@@ -36,30 +47,49 @@ class FrameCapture {
         positionMs: Long,
         outputDir: File,
         baseName: String,
-    ): Pair<File, File>? = withContext(Dispatchers.IO) {
+    ): Result = withContext(Dispatchers.IO) {
         val retriever = MediaMetadataRetriever()
         try {
-            retriever.setDataSource(context, Uri.parse(videoUrl))
+            // setDataSource 是第一个可能失败的环节：
+            // 地址不可达、代理不支持 Range、编码不支持，都会在这里抛
+            try {
+                retriever.setDataSource(context, Uri.parse(videoUrl))
+            } catch (e: Exception) {
+                return@withContext Result.Failure(
+                    "无法读取视频源（${e.javaClass.simpleName}）：${e.message?.take(80)}"
+                )
+            }
 
-            // 优先用精确时间点；部分编码不支持 seek，退到最近的关键帧
-            val raw = retriever.getFrameAtTime(
-                positionMs * 1000, // 微秒
-                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-            ) ?: retriever.frameAtTime ?: return@withContext null
+            // 依次尝试三种取帧策略，越往后越宽松：
+            // 1. OPTION_CLOSEST       —— 精确到指定时间点（可能慢，要解多帧）
+            // 2. OPTION_CLOSEST_SYNC  —— 最近的关键帧（快，但可能偏几秒）
+            // 3. getFrameAtTime()     —— 不给时间，任何一帧都行
+            // 之前只试了 CLOSEST_SYNC 一种，遇到元数据异常的视频就直接返回 null。
+            val usec = positionMs * 1000
+            val raw = retriever.getFrameAtTime(usec, MediaMetadataRetriever.OPTION_CLOSEST)
+                ?: retriever.getFrameAtTime(usec, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(usec)
+                ?: retriever.getFrameAtTime()
+                ?: retriever.frameAtTime
+                ?: return@withContext Result.Failure(
+                    "视频已读取，但取不到画面帧（编码可能不受支持）"
+                )
 
             outputDir.mkdirs()
 
             val portrait = cropAndSave(raw, PosterCrop.Style.PORTRAIT, outputDir, baseName)
             val landscape = cropAndSave(raw, PosterCrop.Style.LANDSCAPE, outputDir, baseName)
+            val srcW = raw.width
+            val srcH = raw.height
             raw.recycle()
 
             if (portrait != null && landscape != null) {
-                portrait to landscape
+                Result.Success(portrait, landscape, srcW, srcH)
             } else {
-                null
+                Result.Failure("裁剪或保存失败（源图 ${srcW}×${srcH}）")
             }
         } catch (e: Exception) {
-            null
+            Result.Failure("截取异常（${e.javaClass.simpleName}）：${e.message?.take(80)}")
         } finally {
             runCatching { retriever.release() }
         }

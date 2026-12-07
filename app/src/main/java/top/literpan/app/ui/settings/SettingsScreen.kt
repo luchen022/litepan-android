@@ -68,7 +68,9 @@ fun SettingsScreen(
     var showInterval by remember { mutableStateOf(false) }
     var showCrash by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
-    val crashLog = remember { top.literpan.app.data.CrashLogger.read(ctx) }
+    // 用可重读的状态：清除后要立刻变回「没有记录」，
+    // 之前用 remember 只读一次，清完界面上还是旧内容。
+    var crashLog by remember { mutableStateOf(top.literpan.app.data.CrashLogger.read(ctx)) }
     val stats by vm.perAccountStats.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
 
@@ -237,6 +239,7 @@ fun SettingsScreen(
                 TextButton(
                     onClick = {
                         top.literpan.app.data.CrashLogger.clear(ctx)
+                        crashLog = null
                         showCrash = false
                     },
                 ) { Text("清除") }

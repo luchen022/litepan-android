@@ -1,5 +1,7 @@
 package top.literpan.app
 
+import android.app.PictureInPictureParams
+import android.util.Rational
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -49,13 +51,25 @@ import top.literpan.app.ui.task.TaskScreen
 import top.literpan.app.ui.theme.LiterpanTheme
 
 class MainActivity : ComponentActivity() {
+
+    /** 是否处于画中画（小窗）。进小窗要隐藏自定义覆盖层 */
+    private val pipMode = androidx.compose.runtime.mutableStateOf(false)
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: android.content.res.Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pipMode.value = isInPictureInPictureMode
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val container = (application as LiterpanApp).container
         setContent {
             LiterpanTheme {
-                AppRoot(container)
+                AppRoot(container, pipMode.value)
             }
         }
     }
@@ -92,7 +106,7 @@ private data class ResumePrompt(
 )
 
 @Composable
-private fun AppRoot(container: AppContainer) {
+private fun AppRoot(container: AppContainer, isPip: Boolean) {
     // 只有三个固定 Tab，不需要返回栈。
     // 之前用 NavHost + saveState/restoreState，每次切换都要保存/恢复整个
     // 返回栈状态，且 currentBackStackEntryAsState 在过渡期持续触发重组 ——
@@ -117,6 +131,8 @@ private fun AppRoot(container: AppContainer) {
             playUrl = resolvedUrl,
             title = state.title,
             startPositionMs = state.startPositionMs,
+            /// 小窗模式下隐藏所有自定义覆盖层，只留画面
+            pipMode = isPip,
             onProgress = { positionMs, durationMs ->
                 // 只在有 entryId 时落库（文件页直接播的没有对应条目）
                 state.entryId?.let { id ->
@@ -146,6 +162,18 @@ private fun AppRoot(container: AppContainer) {
                     }
                 }
             } else null,
+            onEnterPip = {
+                // 进画中画：系统会把 Activity 缩成小窗，播放器继续播
+                runCatching {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                        enterPictureInPictureMode(
+                            PictureInPictureParams.Builder()
+                                .setAspectRatio(Rational(16, 9))
+                                .build()
+                        )
+                    }
+                }
+            },
             onExit = { playing = null },
         )
         return

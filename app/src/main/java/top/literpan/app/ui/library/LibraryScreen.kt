@@ -413,6 +413,9 @@ fun LibraryScreen(
 
     showEditFor?.let { entry ->
         val latest = entries.firstOrNull { it.id == entry.id } ?: entry
+        // 编辑框里要预填演员/类型，这两个来自关联表。
+        // 详情页没打开过时它们是空的，这里主动拉一次。
+        LaunchedEffect(entry.id) { vm.loadDetailRelations(entry.id) }
         ManualMetaDialog(entry = latest, vm = vm, onDismiss = { showEditFor = null })
     }
 }
