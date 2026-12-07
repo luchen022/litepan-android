@@ -140,10 +140,18 @@ object Hashing {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    /** 指定字节区间的 SHA1（含两端） */
+    /**
+     * 指定字节区间的 SHA1（**闭区间**，含两端）。
+     *
+     * 115 的 `sign_check` 形如 "2392148-2392298"，两端都要算。
+     * 区间要按**最后一个字节的下标**处理：
+     * `end = size - 1` 才是末尾，否则 length 会多 1 直接越界。
+     */
     fun sha1Range(bytes: ByteArray, start: Long, end: Long): String {
-        val s = start.coerceIn(0L, bytes.size.toLong()).toInt()
-        val e = end.coerceIn(0L, bytes.size.toLong()).toInt()
+        if (bytes.isEmpty()) return ""
+        val lastIndex = bytes.size - 1L
+        val s = start.coerceIn(0L, lastIndex).toInt()
+        val e = end.coerceIn(0L, lastIndex).toInt()
         if (e < s) return ""
         val digest = MessageDigest.getInstance("SHA-1")
         digest.update(bytes, s, e - s + 1)

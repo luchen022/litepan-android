@@ -91,4 +91,19 @@ class HashingTest {
         assertEquals(lower.uppercase(), lower.uppercase().uppercase())
         assertEquals(lower.length, lower.uppercase().length)
     }
+
+    @Test
+    fun `空数组的区间 SHA1 返回空串`() {
+        assertEquals("", Hashing.sha1Range(ByteArray(0), 0, 0))
+    }
+
+    @Test
+    fun `区间末尾等于数组长度减一时不越界`() {
+        // 这是真实 bug 的回归测试：
+        // 原实现用 end 直接算 length，end == size-1 时会多算一个字节导致越界
+        assertEquals(
+            Hashing.sha1(abcs),
+            Hashing.sha1Range(abcs, 0, 2),
+        )
+    }
 }
