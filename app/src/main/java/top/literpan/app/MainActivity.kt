@@ -36,6 +36,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import top.literpan.app.data.CaptureResult
 import top.literpan.app.domain.PlaybackProgress
 import top.literpan.app.data.local.DirEntryEntity
 import top.literpan.app.ui.files.FileScreen
@@ -103,6 +104,8 @@ private fun AppRoot(container: AppContainer) {
 
     // 播放时全屏接管，不显示底部栏
     playing?.let { state ->
+        // 捕获为非空局部变量，lambda 里不再需要 !!
+        val captureEntryId = state.entryId
         var resolvedUrl by remember(state) { mutableStateOf(state.url) }
         LaunchedEffect(state) {
             if (resolvedUrl == null && state.resolving != null) {
@@ -122,6 +125,27 @@ private fun AppRoot(container: AppContainer) {
                     }
                 }
             },
+            onCapturePoster = if (captureEntryId != null) {
+                { positionMs, videoUrl, onResult ->
+                    scope.launch {
+                        val result = container.libraryRepository.capturePoster(
+                            entryId = captureEntryId,
+                            videoUrl = videoUrl,
+                            positionMs = positionMs,
+                            // 截图同时上传到视频同目录
+                            uploadToCloud = true,
+                        )
+                        onResult(
+                            when (result) {
+                                is CaptureResult.Success ->
+                                    "海报已保存" + (result.uploadNote?.let { "，$it" } ?: "")
+                                is CaptureResult.Failure ->
+                                    "截图失败：${result.reason}"
+                            }
+                        )
+                    }
+                }
+            } else null,
             onExit = { playing = null },
         )
         return

@@ -8,7 +8,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import top.literpan.app.AppContainer
 import top.literpan.app.data.local.AccountEntity
+import top.literpan.app.data.InboundFile
 import top.literpan.app.data.local.DirEntryEntity
+import top.literpan.app.data.local.LibraryEntity
 import top.literpan.app.domain.MediaFormats
 
 /**
@@ -160,6 +162,73 @@ class FileViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun isMedia(item: DirEntryEntity): Boolean = !item.isDir && MediaFormats.isMedia(item.name)
+
+    // ---------------------------------------------------------------- 入库
+
+    /** 影视库列表 —— 入库时要让用户选目标库 */
+    private val _libraries = MutableStateFlow<List<LibraryEntity>>(emptyList())
+    val libraries: StateFlow<List<LibraryEntity>> = _libraries.asStateFlow()
+
+    /** 正在等待选库的文件。非 null 时弹选择框 */
+    private val _pendingImport = MutableStateFlow<DirEntryEntity?>(null)
+    val pendingImport: StateFlow<DirEntryEntity?> = _pendingImport.asStateFlow()
+
+    init {
+        loadLibraries()
+    }
+
+    private fun loadLibraries() {
+        viewModelScope.launch {
+            runCatching { container.libraryRepository.libraries() }
+                .onSuccess { _libraries.value = it }
+        }
+    }
+
+    /** 用户点了「加入影视库」：有多个库就让他选 */
+    fun requestImport(item: DirEntryEntity) {
+        if (isMedia(item).not()) {
+            _message.value = "不是可播放的媒体文件"
+            return
+        }
+        if (_libraries.value.isEmpty()) {
+            _message.value = "还没有影视库，请先在「影视库」页新建"
+            return
+        }
+        // 只有一个库就直接进，不打断用户
+        if (_libraries.value.size == 1) {
+            importInto(_libraries.value.first(), item)
+            return
+        }
+        _pendingImport.value = item
+    }
+
+    fun cancelImport() {
+        _pendingImport.value = null
+    }
+
+    /** 确认把某个文件入库到指定影视库 */
+    fun importInto(library: LibraryEntity, item: DirEntryEntity) {
+        _pendingImport.value = null
+        viewModelScope.launch {
+            container.libraryTaskService.startImport(
+                library = library,
+                files = listOf(
+                    InboundFile(
+                        fileId = item.itemId,
+                        parentId = item.parentId,
+                        name = item.name,
+                        size = item.size,
+                        path = item.name,
+                        pickCode = item.pickCode.orEmpty(),
+                    )
+                ),
+                withArtifacts = true,
+            ) { summary ->
+                viewModelScope.launch { _message.value = summary }
+            }
+            _message.value = "已加入「${library.name}」，在后台处理"
+        }
+    }
 }
 
 data class Crumb(val dirId: String, val name: String)

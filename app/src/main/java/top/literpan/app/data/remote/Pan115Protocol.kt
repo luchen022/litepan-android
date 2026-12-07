@@ -18,6 +18,12 @@ object Pan115Protocol {
     const val PATH_MKDIR = "/open/folder/add"
     const val PATH_USER_INFO = "/open/user/info"
 
+    // ---- 上传
+    /** 上传初始化：提交 SHA1 做秒传判定 */
+    const val PATH_UPLOAD_INIT = "/open/upload/init"
+    /** 取 OSS STS 上传凭证 */
+    const val PATH_UPLOAD_TOKEN = "/open/upload/get_token"
+
     /** 列目录分页：第一页 300，第二页 600，之后 1000（transport.go:40-42） */
     const val PAGE_FIRST = 300
     const val PAGE_SECOND = 600

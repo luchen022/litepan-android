@@ -1,0 +1,152 @@
+package top.literpan.app.data.remote
+
+import java.io.File
+import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * 小文件上传（本场景下海报截图都在几百 KB）。
+ *
+ * 完整链路：
+ * 1. 算 SHA1（全量）+ preid（前 128KB 的 SHA1）
+ * 2. `upload/init` 判定秒传
+ * 3. 命中二次校验（status 6/7/8）时按 sign_check 区间算局部 SHA1，再 init 一次
+ * 4. 未命中 → `get_token` 拿 STS 凭证 → 直传 OSS（必须带 callback）
+ *
+ * **只做单请求上传**，不做分片。截图文件几百 KB，分片是纯浪费。
+ * 真要传大文件需要另写一套，别复用这个。
+ */
+class SmallFileUploader(
+    private val api: Pan115Api,
+) {
+
+    /** 上传结果 */
+    sealed interface Result {
+        /** 成功。viaInstant=true 表示命中秒传，没传字节 */
+        data class Success(val viaInstant: Boolean) : Result
+
+        /** 失败，附原因 */
+        data class Failure(val reason: String) : Result
+    }
+
+    /**
+     * 上传一个文件到指定目录。
+     *
+     * @param targetDirId 目标网盘目录 id
+     * @param fileName 上传后的文件名
+     * @param file 本地文件
+     */
+    suspend fun upload(
+        targetDirId: String,
+        fileName: String,
+        file: File,
+    ): Result = withContext(Dispatchers.IO) {
+        try {
+            if (!file.exists() || file.length() == 0L) {
+                return@withContext Result.Failure("文件不存在或为空")
+            }
+            val bytes = file.readBytes()
+            val fullSha1 = sha1(bytes)
+            val preid = sha1(bytes, limit = 128 * 1024)
+
+            // ---- 1. 初始化
+            var init = api.uploadInit(
+                target = targetDirId,
+                fileName = fileName,
+                size = bytes.size.toLong(),
+                sha1 = fullSha1,
+                preid = preid,
+            ) ?: return@withContext Result.Failure("upload/init 无响应")
+
+            // 命中秒传，直接完成
+            if (init.status == 2) {
+                return@withContext Result.Success(viaInstant = true)
+            }
+
+            // ---- 2. 二次校验
+            if (init.status in listOf(6, 7, 8)) {
+                val signCheck = init.signCheck
+                val signKey = init.signKey
+                if (signCheck.isNullOrBlank() || signKey.isNullOrBlank()) {
+                    return@withContext Result.Failure("需要二次校验但缺少 sign_check / sign_key")
+                }
+                val range = parseSignRange(signCheck)
+                    ?: return@withContext Result.Failure("sign_check 格式异常：$signCheck")
+                val signVal = sha1Range(bytes, range.first, range.second)
+                init = api.uploadInit(
+                    target = targetDirId,
+                    fileName = fileName,
+                    size = bytes.size.toLong(),
+                    sha1 = fullSha1,
+                    preid = preid,
+                    signKey = signKey,
+                    signVal = signVal,
+                ) ?: return@withContext Result.Failure("二次校验 init 无响应")
+
+                if (init.status == 2) {
+                    return@withContext Result.Success(viaInstant = true)
+                }
+            }
+
+            // ---- 3. 取 STS 凭证并直传
+            val token = api.uploadToken()
+                ?: return@withContext Result.Failure("get_token 无响应，可能账号未开通上传")
+
+            if (init.bucket.isNullOrBlank() || init.objectKey.isNullOrBlank()) {
+                return@withContext Result.Failure(
+                    "upload/init 未返回 bucket / object，无法直传"
+                )
+            }
+
+            val ok = api.uploadToOss(token = token, init = init, fileBytes = bytes)
+            if (!ok) {
+                return@withContext Result.Failure(
+                    "OSS 直传失败（签名不匹配或凭证过期）"
+                )
+            }
+            Result.Success(viaInstant = false)
+        } catch (e: Exception) {
+            Result.Failure(e.message ?: "上传异常")
+        }
+    }
+
+    /** 解析 "2392148-2392298" 这种区间，返回 [start, end]（含两端） */
+    private fun parseSignRange(spec: String): Pair<Long, Long>? {
+        val parts = spec.split("-")
+        if (parts.size != 2) return null
+        val start = parts[0].trim().toLongOrNull() ?: return null
+        val end = parts[1].trim().toLongOrNull() ?: return null
+        if (start < 0 || end < start) return null
+        return start to end
+    }
+
+    /** 全量或前 N 字节的 SHA1（小写，调用方负责 uppercase） */
+    internal fun sha1(bytes: ByteArray, limit: Int = -1): String = Hashing.sha1(bytes, limit)
+
+    /** 指定字节区间的 SHA1（含两端），用于二次校验 */
+    internal fun sha1Range(bytes: ByteArray, start: Long, end: Long): String =
+        Hashing.sha1Range(bytes, start, end)
+}
+
+/** SHA1 计算。抽出来单独放，便于单元测试。 */
+object Hashing {
+
+    /** 全量或前 limit 字节的 SHA1（小写，调用方负责 uppercase） */
+    fun sha1(bytes: ByteArray, limit: Int = -1): String {
+        val digest = MessageDigest.getInstance("SHA-1")
+        val len = if (limit > 0) minOf(limit, bytes.size) else bytes.size
+        digest.update(bytes, 0, len)
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** 指定字节区间的 SHA1（含两端） */
+    fun sha1Range(bytes: ByteArray, start: Long, end: Long): String {
+        val s = start.coerceIn(0L, bytes.size.toLong()).toInt()
+        val e = end.coerceIn(0L, bytes.size.toLong()).toInt()
+        if (e < s) return ""
+        val digest = MessageDigest.getInstance("SHA-1")
+        digest.update(bytes, s, e - s + 1)
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+}

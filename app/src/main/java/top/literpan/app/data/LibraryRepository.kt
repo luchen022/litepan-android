@@ -10,7 +10,6 @@ import top.literpan.app.data.local.EntryActorEntity
 import top.literpan.app.data.local.EntryGenreEntity
 import top.literpan.app.data.local.GenreCount
 import top.literpan.app.data.local.ActorCount
-import top.literpan.app.data.local.ParentMediaCount
 import top.literpan.app.data.local.MediaEntryEntity
 import top.literpan.app.data.local.MediaEntryEntity.Companion.META_NFO
 import top.literpan.app.data.local.MediaEntryEntity.Companion.META_NONE
@@ -19,6 +18,8 @@ import top.literpan.app.data.local.MediaEntryEntity.Companion.MEDIA_TV
 import top.literpan.app.data.local.MediaEntryEntity.Companion.MEDIA_UNKNOWN
 import top.literpan.app.domain.MediaFormats
 import top.literpan.app.domain.NfoData
+import top.literpan.app.data.player.FrameCapture
+import top.literpan.app.data.remote.SmallFileUploader
 import top.literpan.app.domain.NfoParser
 import top.literpan.app.domain.PlaybackProgress
 import top.literpan.app.domain.SearchScope
@@ -39,6 +40,7 @@ class LibraryRepository(
     private val db: AppDatabase,
     private val accounts: AccountRepository,
 ) {
+    private val appContext: Context = context.applicationContext
     private val root: File = File(context.filesDir, "literpan/libraries").apply { mkdirs() }
 
     fun observeLibraries(): Flow<List<LibraryEntity>> = db.libraryDao().observeLibraries()
@@ -390,6 +392,103 @@ class LibraryRepository(
             target.absolutePath
         }
 
+    /**
+     * 从视频截一帧，生成竖版 + 横版海报。
+     *
+     * 流程：
+     * 1. 用 FrameCapture 从视频取当前帧（原始分辨率）
+     * 2. 裁出 2:3 和 16:9，存到条目自己的目录（**立即本地生效**）
+     * 3. 竖版写进 posterLocalPath，横版写进 fanartLocalPath
+     * 4. 若要求上传，把两张图传到视频所在网盘目录
+     *
+     * 为什么先落本地再上传：上传可能失败（网络、签名、凭证），
+     * 但用户至少能立刻看到海报，不是等半天什么都没发生。
+     */
+    suspend fun capturePoster(
+        entryId: String,
+        videoUrl: String,
+        positionMs: Long,
+        uploadToCloud: Boolean,
+    ): CaptureResult = withContext(Dispatchers.IO) {
+        val entry = db.libraryDao().getEntry(entryId)
+            ?: return@withContext CaptureResult.Failure("条目不存在")
+
+        val dir = entryDir(entry.libraryId, entryId)
+        dir.mkdirs()
+
+        val pair = FrameCapture().capturePosters(
+            context = appContext,
+            videoUrl = videoUrl,
+            positionMs = positionMs,
+            outputDir = dir,
+            baseName = entry.remoteFileName.ifBlank { "video" },
+        ) ?: return@withContext CaptureResult.Failure("截取失败，视频可能不支持该时间点")
+
+        val (portrait, landscape) = pair
+
+        // 本地立即生效：让详情页马上能看到
+        db.libraryDao().upsertEntry(
+            entry.copy(
+                posterLocalPath = portrait.absolutePath,
+                fanartLocalPath = landscape.absolutePath,
+            )
+        )
+
+        // 上传到视频同目录（可选）
+        val uploadNote = if (uploadToCloud) {
+            uploadPosters(entry, portrait, landscape)
+        } else null
+
+        CaptureResult.Success(
+            portraitPath = portrait.absolutePath,
+            landscapePath = landscape.absolutePath,
+            uploadNote = uploadNote,
+        )
+    }
+
+    /**
+     * 把两张海报传到视频所在的网盘目录。
+     *
+     * 文件名用 `原视频名-poster.jpg` / `原视频名-fanart.jpg`，
+     * 这样同目录多个视频时不会互相覆盖。
+     */
+    private suspend fun uploadPosters(
+        entry: MediaEntryEntity,
+        portrait: File,
+        landscape: File,
+    ): String {
+        return try {
+            val api = accounts.apiFor(entry.accountId)
+            val uploader = SmallFileUploader(api)
+            val parentId = entry.remoteParentId
+
+            val base = entry.remoteFileName.substringBeforeLast('.', entry.remoteFileName)
+            val p1 = uploader.upload(
+                targetDirId = parentId,
+                fileName = "$base-poster.jpg",
+                file = portrait,
+            )
+            val p2 = uploader.upload(
+                targetDirId = parentId,
+                fileName = "$base-fanart.jpg",
+                file = landscape,
+            )
+
+            when {
+                p1 is SmallFileUploader.Result.Success &&
+                    p2 is SmallFileUploader.Result.Success ->
+                    "已上传到网盘同目录"
+
+                p1 is SmallFileUploader.Result.Failure ->
+                    "海报上传失败：${p1.reason}（本地已保存）"
+
+                else -> "横版上传失败，竖版已上传"
+            }
+        } catch (e: Exception) {
+            "上传失败：${e.message}（本地已保存）"
+        }
+    }
+
     suspend fun deleteEntry(entryId: String) = withContext(Dispatchers.IO) {
         // 先清关联数据，避免留下孤儿行
         db.libraryDao().deleteActorsOf(entryId)
@@ -706,6 +805,18 @@ class LibraryRepository(
 
     fun entryDir(libraryId: String, entryId: String): File =
         File(File(File(root, libraryId), "entries"), entryId)
+}
+
+/** 截图海报的结果 */
+sealed interface CaptureResult {
+    data class Success(
+        val portraitPath: String,
+        val landscapePath: String,
+        /** 上传到网盘的附加说明；null 表示没要求上传 */
+        val uploadNote: String?,
+    ) : CaptureResult
+
+    data class Failure(val reason: String) : CaptureResult
 }
 
 data class InboundFile(

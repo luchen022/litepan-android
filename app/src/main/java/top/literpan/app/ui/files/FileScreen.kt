@@ -15,11 +15,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -73,6 +79,8 @@ fun FileScreen(
     val message by vm.message.collectAsStateWithLifecycle()
     val account by vm.account.collectAsStateWithLifecycle()
     val loadError by vm.loadError.collectAsStateWithLifecycle()
+    val libraries by vm.libraries.collectAsStateWithLifecycle()
+    val pendingImport by vm.pendingImport.collectAsStateWithLifecycle()
 
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -86,6 +94,52 @@ fun FileScreen(
             snackbar.showSnackbar(it)
             vm.clearMessage()
         }
+    }
+
+    // 选择入库目标影视库
+    pendingImport?.let { file ->
+        AlertDialog(
+            onDismissRequest = { vm.cancelImport() },
+            title = { Text("加入哪个影视库？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        file.name,
+                        fontSize = 13.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    libraries.forEach { lib ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { vm.importInto(lib, file) }
+                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Default.VideoLibrary,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                lib.name,
+                                fontSize = 15.sp,
+                                modifier = Modifier.padding(start = 10.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.cancelImport() }) { Text("取消") }
+            },
+        )
     }
 
     Scaffold(
@@ -185,6 +239,7 @@ fun FileScreen(
                                 playingId = item.itemId
                                 onPlay(item)
                             },
+                            onImportClick = { vm.requestImport(item) },
                         )
                     }
                 }
@@ -200,6 +255,7 @@ private fun FileRow(
     playing: Boolean,
     onClick: () -> Unit,
     onPlayClick: () -> Unit,
+    onImportClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -258,6 +314,15 @@ private fun FileRow(
         }
 
         if (isMedia) {
+            // 加入影视库：单个文件直接入库，不用进「添加视频」那套选目录流程
+            IconButton(onClick = onImportClick) {
+                Icon(
+                    Icons.Default.PlaylistAdd,
+                    contentDescription = "加入影视库",
+                    modifier = Modifier.size(24.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             IconButton(onClick = onPlayClick) {
                 Icon(
                     Icons.Default.PlayArrow,
@@ -265,7 +330,7 @@ private fun FileRow(
                     modifier = Modifier.size(28.dp),
                     tint = MaterialTheme.colorScheme.primary,
                 )
-            }
+            )
         }
     }
 }

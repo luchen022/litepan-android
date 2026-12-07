@@ -102,6 +102,17 @@ fun PlayerScreen(
     startPositionMs: Long = 0L,
     /** 每次退出/暂停时回调当前进度，用于持久化 */
     onProgress: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> },
+    /**
+     * 请求截取当前画面做海报。
+     *
+     * 传当前播放位置和视频地址，由上层负责「解码 → 裁剪 → 存本地 → 上传网盘」。
+     * 播放页只管发起，不碰文件系统与网络 —— 那属于数据层的事。
+     */
+    onCapturePoster: ((
+        positionMs: Long,
+        videoUrl: String,
+        onResult: (String) -> Unit,
+    ) -> Unit)? = null,
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -128,6 +139,11 @@ fun PlayerScreen(
 
     // 顶部栏跟随 PlayerView 控制器一起显示/隐藏
     var controlsVisible by remember { mutableStateOf(true) }
+
+    // 截图中，避免重复点击
+    var capturing by remember { mutableStateOf(false) }
+    // 截图后的提示
+    var captureMessage by remember { mutableStateOf<String?>(null) }
 
     /**
      * 记录最新进度。
@@ -450,6 +466,25 @@ fun PlayerScreen(
             }
         }
 
+        // 截图结果提示
+        captureMessage?.let { msg ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+            ) {
+                Text(msg, color = Color.White, fontSize = 14.sp)
+            }
+            // 3 秒后自动消失
+            LaunchedEffect(msg) {
+                kotlinx.coroutines.delay(3000)
+                captureMessage = null
+                capturing = false
+            }
+        }
+
         // 手势调节提示
         gestureHint?.let { hint ->
             Box(
@@ -501,6 +536,28 @@ fun PlayerScreen(
                     maxLines = 1,
                     modifier = Modifier.width(200.dp),
                 )
+                if (onCapturePoster != null && player != null) {
+                    TextButton(
+                        onClick = {
+                            if (capturing) return@TextButton
+                            capturing = true
+                            captureMessage = "正在截取…"
+                            onCapturePoster(
+                                player?.currentPosition ?: 0L,
+                                playUrl.orEmpty(),
+                            ) { message ->
+                                captureMessage = message
+                                capturing = false
+                            }
+                        },
+                    ) {
+                        Text(
+                            if (capturing) "截图中" else "截图",
+                            color = if (capturing) Color(0xFF999999) else Color(0xFFCCCCCC),
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
                 Box {
                     TextButton(onClick = { speedMenuOpen = true }) {
                         Text(

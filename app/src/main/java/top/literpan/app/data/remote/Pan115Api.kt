@@ -177,6 +177,139 @@ class Pan115Api(
         return v?.cid?.ifBlank { null } ?: v?.fileId?.ifBlank { null }
     }
 
+    // ---------------------------------------------------------------- 上传
+
+    /**
+     * 上传初始化：提交 SHA1 与 preid（前 128KB 的 SHA1），让 115 判断能否秒传。
+     *
+     * status 语义（OpenList drivers/115_open/driver.go:Put）：
+     * - 2      → 命中秒传，file_id 已经有值，不用传字节
+     * - 6/7/8  → 需要二次校验，按 sign_check 的区间算局部 SHA1 再 init 一次
+     * - 其它   → 正常上传
+     *
+     * SHA1 必须**大写**，这是 115 的要求，小写会一直判为未命中。
+     */
+    suspend fun uploadInit(
+        target: String,
+        fileName: String,
+        size: Long,
+        sha1: String,
+        preid: String,
+        signKey: String? = null,
+        signVal: String? = null,
+    ): Pan115UploadInit? {
+        val builder = FormBody.Builder()
+            .add("target", target)
+            .add("file_name", fileName)
+            .add("file_size", size.toString())
+            .add("fileid", sha1.uppercase())
+            .add("preid", preid.uppercase())
+        if (signKey != null && signVal != null) {
+            builder.add("sign_key", signKey)
+            builder.add("sign_val", signVal.uppercase())
+        }
+        val raw = request("POST", Pan115Protocol.PATH_UPLOAD_INIT, null, builder.build())
+        return decode<UploadInitEnvelope>(raw)?.data ?: decode<Pan115UploadInit>(raw)
+    }
+
+    /**
+     * 取 OSS STS 直传凭证。**不接受参数**，115 按当前账号签发。
+     */
+    suspend fun uploadToken(): Pan115UploadToken? {
+        val raw = request(
+            "POST", Pan115Protocol.PATH_UPLOAD_TOKEN, null,
+            FormBody.Builder().build(),
+        )
+        return decode<UploadTokenEnvelope>(raw)?.data ?: decode<Pan115UploadToken>(raw)
+    }
+
+    /**
+     * 直传阿里云 OSS。
+     *
+     * 三个必须做对的点：
+     * 1. **不带 115 的 Bearer 令牌** —— OSS 用自己的 STS 签名
+     * 2. 必须带 `x-oss-callback` 与 `x-oss-callback-var`，
+     *    否则 OSS 收下了字节但 115 侧不会生成文件，上传等于白做
+     * 3. 签名覆盖所有 x-oss-* 头，漏一个就是 SignatureDoesNotMatch
+     *
+     * @param init upload/init 拿到的响应（bucket / object / callback 都在这里）
+     */
+    suspend fun uploadToOss(
+        token: Pan115UploadToken,
+        init: Pan115UploadInit,
+        fileBytes: ByteArray,
+    ): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val endpoint = token.endpoint?.removePrefix("https://")?.removePrefix("http://")
+                ?: return@runCatching false
+            val bucket = init.bucket ?: return@runCatching false
+            val objectKey = init.objectKey ?: return@runCatching false
+            val accessKeyId = token.accessKeyId ?: return@runCatching false
+            val accessKeySecret = token.accessKeySecret ?: return@runCatching false
+            val securityToken = token.securityToken ?: return@runCatching false
+
+            val callbackB64 = init.callback?.callback
+                ?.let { android.util.Base64.encodeToString(it.toByteArray(), android.util.Base64.NO_WRAP) }
+                .orEmpty()
+            val callbackVarB64 = init.callback?.callbackVar
+                ?.let { android.util.Base64.encodeToString(it.toByteArray(), android.util.Base64.NO_WRAP) }
+                .orEmpty()
+
+            val contentType = "application/octet-stream"
+            val date = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", java.util.Locale.US)
+                .apply { timeZone = java.util.TimeZone.getTimeZone("GMT") }
+                .format(java.util.Date())
+
+            // OSS V1 签名：VERB + Content-MD5 + Content-Type + Date + CanonicalizedOSSHeaders + CanonicalizedResource
+            val ossHeaders = buildString {
+                if (callbackB64.isNotEmpty()) {
+                    append("x-oss-callback:").append(callbackB64).append("\n")
+                }
+                if (callbackVarB64.isNotEmpty()) {
+                    append("x-oss-callback-var:").append(callbackVarB64).append("\n")
+                }
+                append("x-oss-security-token:").append(securityToken).append("\n")
+            }
+            val resource = "/$bucket/$objectKey"
+            val stringToSign = "PUT\n\n$contentType\n$date\n$ossHeaders$resource"
+            val signature = ossSignature(accessKeySecret, stringToSign)
+
+            val url = "https://$bucket.$endpoint/$objectKey"
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .put(
+                    okhttp3.RequestBody.create(
+                        okhttp3.MediaType.parse(contentType), fileBytes,
+                    )
+                )
+                .header("Date", date)
+                .header("Content-Type", contentType)
+                .header("x-oss-security-token", securityToken)
+                .header(
+                    "Authorization",
+                    "OSS $accessKeyId:$signature",
+                )
+            if (callbackB64.isNotEmpty()) {
+                reqBuilder.header("x-oss-callback", callbackB64)
+            }
+            if (callbackVarB64.isNotEmpty()) {
+                reqBuilder.header("x-oss-callback-var", callbackVarB64)
+            }
+
+            client.newCall(reqBuilder.build()).execute().use { r ->
+                r.isSuccessful
+            }
+        }.getOrDefault(false)
+    }
+
+    /** OSS V1 签名：HMAC-SHA1(accessKeySecret, stringToSign)，Base64 输出 */
+    private fun ossSignature(secret: String, stringToSign: String): String {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA1")
+        mac.init(javax.crypto.spec.SecretKeySpec(secret.toByteArray(), "HmacSHA1"))
+        val digest = mac.doFinal(stringToSign.toByteArray())
+        return android.util.Base64.encodeToString(digest, android.util.Base64.NO_WRAP)
+    }
+
     // ---------------------------------------------------------------- 内部
 
     private suspend fun request(
@@ -398,6 +531,18 @@ data class MkdirData(
     @Json(name = "cid") val cid: String? = null,
     @Json(name = "file_id") val fileId: String? = null,
     @Json(name = "file_name") val fileName: String? = null,
+)
+
+@JsonClass(generateAdapter = false)
+data class UploadInitEnvelope(
+    @Json(name = "state") val state: Any? = null,
+    @Json(name = "data") val data: Pan115UploadInit? = null,
+)
+
+@JsonClass(generateAdapter = false)
+data class UploadTokenEnvelope(
+    @Json(name = "state") val state: Any? = null,
+    @Json(name = "data") val data: Pan115UploadToken? = null,
 )
 
 @JsonClass(generateAdapter = false)

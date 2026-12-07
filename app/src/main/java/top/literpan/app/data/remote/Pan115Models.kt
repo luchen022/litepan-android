@@ -103,3 +103,46 @@ data class Pan115UserInfo(
     val totalBytes: Long = 0,
     val vipName: String = "",
 )
+
+// ---------------------------------------------------------------- 上传
+
+/**
+ * 上传初始化响应。
+ *
+ * 字段来源 OpenList drivers/115_open/driver.go 的 Put 实现：
+ * `resp.Bucket` / `resp.Object` / `resp.Callback.Value.Callback` / `resp.SignCheck` / `resp.SignKey`
+ *
+ * **注意 bucket 和 object 在这里，不在 get_token 的响应里** —— 这是最容易搞错的地方。
+ */
+@JsonClass(generateAdapter = false)
+data class Pan115UploadInit(
+    /** 2 = 命中秒传；6/7/8 = 需要二次校验；其它 = 正常上传 */
+    @Json(name = "status") val status: Int? = null,
+    @Json(name = "file_id") val fileId: String? = null,
+    @Json(name = "bucket") val bucket: String? = null,
+    @Json(name = "object") val objectKey: String? = null,
+    /** 二次校验的字节区间，形如 "2392148-2392298" */
+    @Json(name = "sign_check") val signCheck: String? = null,
+    @Json(name = "sign_key") val signKey: String? = null,
+    @Json(name = "callback") val callback: Pan115UploadCallback? = null,
+)
+
+@JsonClass(generateAdapter = false)
+data class Pan115UploadCallback(
+    @Json(name = "callback") val callback: String? = null,
+    @Json(name = "callback_var") val callbackVar: String? = null,
+)
+
+/**
+ * OSS STS 临时凭证。
+ *
+ * 来自 OpenList `sdk.UploadGetTokenResp`：
+ * Endpoint / AccessKeyId / AccessKeySecret / SecurityToken。
+ */
+@JsonClass(generateAdapter = false)
+data class Pan115UploadToken(
+    @Json(name = "endpoint") val endpoint: String? = null,
+    @Json(name = "access_key_id") val accessKeyId: String? = null,
+    @Json(name = "access_key_secret") val accessKeySecret: String? = null,
+    @Json(name = "security_token") val securityToken: String? = null,
+)
