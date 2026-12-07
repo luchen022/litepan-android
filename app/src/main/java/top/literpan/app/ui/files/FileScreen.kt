@@ -330,7 +330,7 @@ private fun FileRow(
                     modifier = Modifier.size(28.dp),
                     tint = MaterialTheme.colorScheme.primary,
                 )
-            )
+            }
         }
     }
 }
