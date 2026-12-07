@@ -67,9 +67,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val container = (application as LiterpanApp).container
+        val host = this
         setContent {
             LiterpanTheme {
-                AppRoot(container, pipMode.value)
+                // 在 Composable 里读 state.value 才会订阅变化
+                AppRoot(container, pipMode, host)
             }
         }
     }
@@ -106,7 +108,12 @@ private data class ResumePrompt(
 )
 
 @Composable
-private fun AppRoot(container: AppContainer, isPip: Boolean) {
+private fun AppRoot(
+    container: AppContainer,
+    pipState: androidx.compose.runtime.MutableState<Boolean>,
+    activity: MainActivity,
+) {
+    val isPip = pipState.value
     // 只有三个固定 Tab，不需要返回栈。
     // 之前用 NavHost + saveState/restoreState，每次切换都要保存/恢复整个
     // 返回栈状态，且 currentBackStackEntryAsState 在过渡期持续触发重组 ——
@@ -166,7 +173,7 @@ private fun AppRoot(container: AppContainer, isPip: Boolean) {
                 // 进画中画：系统会把 Activity 缩成小窗，播放器继续播
                 runCatching {
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                        enterPictureInPictureMode(
+                        activity.enterPictureInPictureMode(
                             PictureInPictureParams.Builder()
                                 .setAspectRatio(Rational(16, 9))
                                 .build()

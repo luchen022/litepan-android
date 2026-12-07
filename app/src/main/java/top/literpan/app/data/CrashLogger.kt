@@ -97,12 +97,15 @@ object CrashLogger {
         val appContext = context.applicationContext
 
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-        @Volatile var lastBeat = android.os.SystemClock.uptimeMillis()
+        // 不能用 @Volatile 修饰局部变量，用 AtomicLong 保证跨线程可见
+        val lastBeat = java.util.concurrent.atomic.AtomicLong(
+            android.os.SystemClock.uptimeMillis()
+        )
 
         // 主线程心跳：只要消息循环还活着，这个就会一直排队执行
         val beat = object : Runnable {
             override fun run() {
-                lastBeat = android.os.SystemClock.uptimeMillis()
+                lastBeat.set(android.os.SystemClock.uptimeMillis())
                 mainHandler.postDelayed(this, 1000)
             }
         }
@@ -116,7 +119,7 @@ object CrashLogger {
                 } catch (e: InterruptedException) {
                     return@Thread
                 }
-                val idle = android.os.SystemClock.uptimeMillis() - lastBeat
+                val idle = android.os.SystemClock.uptimeMillis() - lastBeat.get()
                 if (idle > ANR_THRESHOLD_MS) {
                     runCatching { writeAnr(appContext, idle) }
                     // 记完等一会儿再继续，避免刷满文件

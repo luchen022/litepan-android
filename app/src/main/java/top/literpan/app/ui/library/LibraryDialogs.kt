@@ -396,6 +396,7 @@ private fun parseActors(text: String): List<Pair<String, String>> =
         }
 
 /** 库操作菜单（长按 Tab 弹出） */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryActionsSheet(
     library: LibraryEntity?,
