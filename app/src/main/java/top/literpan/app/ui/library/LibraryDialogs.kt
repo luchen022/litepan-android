@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -164,8 +165,8 @@ fun ManualMetaDialog(entry: MediaEntryEntity, vm: LibraryViewModel, onDismiss: (
     var season by remember { mutableStateOf(entry.season?.toString().orEmpty()) }
     var episode by remember { mutableStateOf(entry.episode?.toString().orEmpty()) }
 
-    // 之前只能改标题/年份/简介，演员类型导演全都没法填。
-    // 这些字段数据库里本来都有独立列和关联表，只是 UI 没暴露。
+    // 之前只能改标题/年份/简介。这些字段数据库里本来就有独立列和关联表，
+    // 只是 UI 没暴露出来。
     var director by remember { mutableStateOf(entry.director) }
     var rating by remember { mutableStateOf(entry.rating?.toString().orEmpty()) }
     var runtime by remember { mutableStateOf(entry.runtimeMinutes?.toString().orEmpty()) }
@@ -176,35 +177,21 @@ fun ManualMetaDialog(entry: MediaEntryEntity, vm: LibraryViewModel, onDismiss: (
     var tagline by remember { mutableStateOf(entry.tagline) }
     var trailer by remember { mutableStateOf(entry.trailer) }
 
-    // 演员和类型是关联表，从 VM 的详情关联数据里取初值
     val existingActors by vm.detailActors.collectAsStateWithLifecycle()
     val existingGenres by vm.detailGenres.collectAsStateWithLifecycle()
 
-    // 演员用「名字|角色」一行一个，比一堆输入框好用。
-    // 用 remember(key) 绑定数据：关联数据是异步拉的，
-    // 首次组合时还是空列表，数据到达后要靠 key 变化重新初始化。
-    // 用户已经开始打字（dirty）就不再覆盖，避免把输入冲掉。
     var actorsDirty by remember { mutableStateOf(false) }
     var genresDirty by remember { mutableStateOf(false) }
 
     var actorsText by remember {
-        mutableStateOf(
-            existingActors.joinToString("\n") { a ->
-                if (a.role.isBlank()) a.name else "${a.name}|${a.role}"
-            }
-        )
+        mutableStateOf(formatActors(existingActors.map { it.name to it.role }))
     }
-    var genresText by remember {
-        mutableStateOf(existingGenres.joinToString(", "))
-    }
+    var genresText by remember { mutableStateOf(existingGenres.joinToString(", ")) }
 
-    // 关联数据是异步到达的。只在用户还没动过输入框时才回填，
-    // 否则会把已经打好的内容冲掉。
+    // 关联数据异步到达，只在用户没动过输入框时回填，避免冲掉已输入内容
     LaunchedEffect(existingActors) {
         if (!actorsDirty && existingActors.isNotEmpty()) {
-            actorsText = existingActors.joinToString("\n") { a ->
-                if (a.role.isBlank()) a.name else "${a.name}|${a.role}"
-            }
+            actorsText = formatActors(existingActors.map { it.name to it.role })
         }
     }
     LaunchedEffect(existingGenres) {
@@ -223,105 +210,85 @@ fun ManualMetaDialog(entry: MediaEntryEntity, vm: LibraryViewModel, onDismiss: (
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("标题") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = originalTitle,
-                    onValueChange = { originalTitle = it },
-                    label = { Text("原始标题") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Field(title, { title = it }, "标题")
+                Field(originalTitle, { originalTitle = it }, "原始标题")
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = year,
-                        onValueChange = { year = it.filter { c -> c.isDigit() } },
-                        label = { Text("年份") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = premiered,
-                        onValueChange = { premiered = it },
-                        label = { Text("上映日期") },
-                        singleLine = true,
-                        placeholder = { Text("2024-01-01") },
-                        modifier = Modifier.weight(1f),
-                    )
-                )
+                    Box(Modifier.weight(1f)) {
+                        Field(
+                            value = year,
+                            onChange = { year = it.filter { c -> c.isDigit() } },
+                            label = "年份",
+                        )
+                    }
+                    Box(Modifier.weight(1f)) {
+                        Field(
+                            value = premiered,
+                            onChange = { premiered = it },
+                            label = "上映日期",
+                            hint = "2024-01-01",
+                        )
+                    }
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = rating,
-                        onValueChange = { rating = it.filter { c -> c.isDigit() || c == '.' } },
-                        label = { Text("评分") },
-                        singleLine = true,
-                        placeholder = { Text("8.5") },
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = runtime,
-                        onValueChange = { runtime = it.filter { c -> c.isDigit() } },
-                        label = { Text("时长(分钟)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                )
-                OutlinedTextField(
-                    value = director,
-                    onValueChange = { director = it },
-                    label = { Text("导演") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
+                    Box(Modifier.weight(1f)) {
+                        Field(
+                            value = rating,
+                            onChange = { rating = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = "评分",
+                            hint = "8.5",
+                        )
+                    }
+                    Box(Modifier.weight(1f)) {
+                        Field(
+                            value = runtime,
+                            onChange = { runtime = it.filter { c -> c.isDigit() } },
+                            label = "时长(分钟)",
+                        )
+                    }
+                }
+
+                Field(director, { director = it }, "导演")
+                Field(
                     value = genresText,
-                    onValueChange = {
-                        genresText = it
-                        genresDirty = true
-                    },
-                    label = { Text("类型") },
-                    singleLine = true,
-                    placeholder = { Text("动作, 科幻（逗号分隔）") },
-                    modifier = Modifier.fillMaxWidth(),
+                    onChange = { genresText = it; genresDirty = true },
+                    label = "类型",
+                    hint = "动作, 科幻（逗号分隔）",
                 )
                 OutlinedTextField(
                     value = actorsText,
-                    onValueChange = {
-                        actorsText = it
-                        actorsDirty = true
-                    },
+                    onValueChange = { actorsText = it; actorsDirty = true },
                     label = { Text("演员") },
-                    placeholder = { Text("张三|主角\n李四|配角\n一行一个，竖线后可写角色") },
+                    placeholder = { Text("张三|主角\n李四（一行一个，竖线后可写角色）") },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 3,
                 )
+
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = isTv, onCheckedChange = { isTv = it })
                     Text("剧集")
                 }
+
                 if (isTv) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = season,
-                            onValueChange = { season = it.filter { c -> c.isDigit() } },
-                            label = { Text("季") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            value = episode,
-                            onValueChange = { episode = it.filter { c -> c.isDigit() } },
-                            label = { Text("集") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Box(Modifier.weight(1f)) {
+                            Field(
+                                value = season,
+                                onChange = { season = it.filter { c -> c.isDigit() } },
+                                label = "季",
+                            )
+                        }
+                        Box(Modifier.weight(1f)) {
+                            Field(
+                                value = episode,
+                                onChange = { episode = it.filter { c -> c.isDigit() } },
+                                label = "集",
+                            )
+                        }
                     }
                 }
+
                 OutlinedTextField(
                     value = plot,
                     onValueChange = { plot = it },
@@ -329,62 +296,31 @@ fun ManualMetaDialog(entry: MediaEntryEntity, vm: LibraryViewModel, onDismiss: (
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 3,
                 )
-                OutlinedTextField(
-                    value = tagline,
-                    onValueChange = { tagline = it },
-                    label = { Text("一句话简介") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Field(tagline, { tagline = it }, "一句话简介")
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = studio,
-                        onValueChange = { studio = it },
-                        label = { Text("出品方") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = countryCode,
-                        onValueChange = { countryCode = it },
-                        label = { Text("国家") },
-                        singleLine = true,
-                        placeholder = { Text("CN") },
-                        modifier = Modifier.weight(1f),
-                    )
+                    Box(Modifier.weight(1f)) {
+                        Field(studio, { studio = it }, "出品方")
+                    }
+                    Box(Modifier.weight(1f)) {
+                        Field(countryCode, { countryCode = it }, "国家", "CN")
+                    }
                 }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = mpaa,
-                        onValueChange = { mpaa = it },
-                        label = { Text("分级") },
-                        singleLine = true,
-                        placeholder = { Text("PG-13") },
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = trailer,
-                        onValueChange = { trailer = it },
-                        label = { Text("预告片") },
-                        singleLine = true,
-                        modifier = Modifier.weight(2f),
-                    )
+                    Box(Modifier.weight(1f)) {
+                        Field(mpaa, { mpaa = it }, "分级", "PG-13")
+                    }
+                    Box(Modifier.weight(2f)) {
+                        Field(trailer, { trailer = it }, "预告片")
+                    }
                 }
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
-                    val actors = actorsText.lines()
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
-                        .map { line ->
-                            if (line.contains("|")) {
-                                line.substringBefore("|").trim() to line.substringAfter("|").trim()
-                            } else {
-                                line to ""
-                            }
-                        }
+                    val actors = parseActors(actorsText)
                     val genres = genresText.split(",", "，", "、")
                         .map { it.trim() }
                         .filter { it.isNotEmpty() }
@@ -422,8 +358,44 @@ fun ManualMetaDialog(entry: MediaEntryEntity, vm: LibraryViewModel, onDismiss: (
     )
 }
 
+/** 单个输入框。抽出来是为了让上面的组合代码短一些，也不容易漏闭合。 */
+@Composable
+private fun Field(
+    value: String,
+    onChange: (String) -> Unit,
+    label: String,
+    hint: String? = null,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        singleLine = true,
+        placeholder = hint?.let { { Text(it) } },
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+/** 演员列表 → 文本。角色为空时只写名字 */
+private fun formatActors(list: List<Pair<String, String>>): String =
+    list.joinToString("\n") { (name, role) ->
+        if (role.isBlank()) name else "$name|$role"
+    }
+
+/** 文本 → 演员列表。一行一个，"名字|角色" 竖线后是角色 */
+private fun parseActors(text: String): List<Pair<String, String>> =
+    text.lines()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .map { line ->
+            if (line.contains("|")) {
+                line.substringBefore("|").trim() to line.substringAfter("|").trim()
+            } else {
+                line to ""
+            }
+        }
+
 /** 库操作菜单（长按 Tab 弹出） */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryActionsSheet(
     library: LibraryEntity?,
