@@ -443,12 +443,15 @@ class LibraryRepository(
         // 优先用 115 原始直链，而不是播放用的本地代理地址。
         // MediaMetadataRetriever 对代理的 chunked 流支持不好，
         // 直链是标准 HTTP 文件，取帧成功率高得多。
+        // UA 必须和访问 115 时一致，直链才不会被 403
+        val ua = runCatching { accounts.currentUserAgent() }.getOrDefault("")
         suspend fun tryCapture(url: String) = FrameCapture().capturePosters(
             context = appContext,
             videoUrl = url,
             positionMs = positionMs,
             outputDir = dir,
             baseName = baseName,
+            userAgent = ua,
         )
 
         // 用条目的 pickCode 换 115 直链。UA 必须和播放时一致，否则 115 拒
@@ -457,7 +460,6 @@ class LibraryRepository(
             if (pc.isNullOrBlank()) {
                 null
             } else {
-                val ua = accounts.currentUserAgent()
                 accounts.apiFor(entry.accountId)
                     .resolveDownloadUrl(pc, ua, entry.remoteFileName)
                     .url

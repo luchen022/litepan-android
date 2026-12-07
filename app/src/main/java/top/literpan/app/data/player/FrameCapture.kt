@@ -3,7 +3,6 @@ package top.literpan.app.data.player
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
-import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.literpan.app.domain.PosterCrop
@@ -20,6 +19,19 @@ import java.io.File
  * 代价：多开一个解码器，抓一帧约 100~500ms。用户是暂停后手动触发，可以接受。
  */
 class FrameCapture {
+
+    private companion object {
+        /** 与访问 115 时用的一致，否则直链 403 */
+        const val DEFAULT_UA =
+            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+    }
+
+    /** 取视频流专用：不设读超时（长视频会中途断开），但要能及时失败 */
+    private val okHttpClient = okhttp3.OkHttpClient.Builder()
+        .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
 
     sealed interface Result {
         data class Success(
@@ -47,13 +59,21 @@ class FrameCapture {
         positionMs: Long,
         outputDir: File,
         baseName: String,
+        /** 取流用的 User-Agent。115 直链必须带正确的 UA */
+        userAgent: String = "",
     ): Result = withContext(Dispatchers.IO) {
         val retriever = MediaMetadataRetriever()
+        // 自己实现的 HttpMediaDataSource：系统 HTTP 栈带不上自定义请求头，
+        // 115 直链缺 UA/Referer 会 403，这就是之前「无法读取视频源」的原因。
+        var dataSource: HttpMediaDataSource? = null
         try {
-            // setDataSource 是第一个可能失败的环节：
-            // 地址不可达、代理不支持 Range、编码不支持，都会在这里抛
             try {
-                retriever.setDataSource(context, Uri.parse(videoUrl))
+                dataSource = HttpMediaDataSource(
+                    client = okHttpClient,
+                    url = videoUrl,
+                    userAgent = userAgent.ifBlank { DEFAULT_UA },
+                )
+                retriever.setDataSource(dataSource)
             } catch (e: Exception) {
                 return@withContext Result.Failure(
                     "无法读取视频源（${e.javaClass.simpleName}）：${e.message?.take(80)}"
@@ -92,6 +112,7 @@ class FrameCapture {
             Result.Failure("截取异常（${e.javaClass.simpleName}）：${e.message?.take(80)}")
         } finally {
             runCatching { retriever.release() }
+            runCatching { dataSource?.close() }
         }
     }
 
