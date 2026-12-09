@@ -231,12 +231,12 @@ class Pan115Api(
 
     /**
      * 取 OSS STS 直传凭证。**不接受参数**，115 按当前账号签发。
+     *
+     * 必须是 **GET**。文档写「GET/POST」，但用 POST 会被拒：
+     * `method post does not exist` —— 这才是真正的报错来源。
      */
     suspend fun uploadToken(): Pan115UploadToken? {
-        val raw = request(
-            "POST", Pan115Protocol.PATH_UPLOAD_TOKEN, null,
-            FormBody.Builder().build(),
-        )
+        val raw = request("GET", Pan115Protocol.PATH_UPLOAD_TOKEN, null, null)
         return decode<UploadTokenEnvelope>(raw)?.data ?: decode<Pan115UploadToken>(raw)
     }
 

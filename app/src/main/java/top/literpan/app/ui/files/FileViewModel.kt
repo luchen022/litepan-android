@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.literpan.app.AppContainer
 import top.literpan.app.data.local.AccountEntity
@@ -163,6 +165,68 @@ class FileViewModel(private val container: AppContainer) : ViewModel() {
 
     fun isMedia(item: DirEntryEntity): Boolean = !item.isDir && MediaFormats.isMedia(item.name)
 
+    // ---------------------------------------------------------------- 本地搜索
+
+    /** 搜索关键词。非空时列表切到搜索结果 */
+    private val _query = MutableStateFlow("")
+    val query: StateFlow<String> = _query.asStateFlow()
+
+    /** 搜索结果。null 表示没在搜索（显示当前目录） */
+    private val _searchResults = MutableStateFlow<List<SearchHit>?>(null)
+    val searchResults: StateFlow<List<SearchHit>?> = _searchResults.asStateFlow()
+
+    private val _searching = MutableStateFlow(false)
+    val searching: StateFlow<Boolean> = _searching.asStateFlow()
+
+    private var searchJob: Job? = null
+
+    /**
+     * 搜索本地已缓存的目录结构。
+     *
+     * **完全不发网络请求** —— dir_entries 表里存着所有浏览过/扫描过的
+     * 目录内容，直接 LIKE 查询即可。代价是搜不到没浏览过的目录。
+     */
+    fun search(keyword: String) {
+        _query.value = keyword
+        val trimmed = keyword.trim()
+
+        if (trimmed.isEmpty()) {
+            searchJob?.cancel()
+            _searchResults.value = null
+            _searching.value = false
+            return
+        }
+
+        val account = _account.value ?: return
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            // 防抖：连续输入时只查最后一次
+            delay(300)
+            _searching.value = true
+            runCatching {
+                val hits = dirRepo.searchLocal(account.id, trimmed)
+                // 结果里带上所在路径，用户才知道文件在哪。
+                // 同一父目录的条目很多，缓存一下避免重复递归查询。
+                val pathCache = mutableMapOf<String, String>()
+                hits.map { entry ->
+                    val path = pathCache.getOrPut(entry.parentId) {
+                        dirRepo.pathOf(account.id, entry.itemId)
+                    }
+                    SearchHit(entry = entry, path = path)
+                }
+            }.onSuccess { _searchResults.value = it }
+                .onFailure { _searchResults.value = emptyList() }
+            _searching.value = false
+        }
+    }
+
+    fun clearSearch() {
+        searchJob?.cancel()
+        _query.value = ""
+        _searchResults.value = null
+        _searching.value = false
+    }
+
     // ---------------------------------------------------------------- 入库
 
     /** 影视库列表 —— 入库时要让用户选目标库 */
@@ -232,3 +296,9 @@ class FileViewModel(private val container: AppContainer) : ViewModel() {
 }
 
 data class Crumb(val dirId: String, val name: String)
+
+/** 一条搜索结果：条目本身 + 它所在的路径 */
+data class SearchHit(
+    val entry: DirEntryEntity,
+    val path: String,
+)

@@ -42,6 +42,33 @@ interface DirDao {
     @Query("SELECT * FROM dir_entries WHERE accountId = :accountId AND parentId = :parentId ORDER BY isDir DESC, sortIndex ASC, name ASC")
     fun observeEntries(accountId: String, parentId: String): Flow<List<DirEntryEntity>>
 
+    /**
+     * 本地搜索文件名。
+     *
+     * **只查本地已缓存的 dir_entries，不发任何网络请求。**
+     * 这符合项目原则：浏览过的目录结构本来就在库里，
+     * 搜索没必要再走一遍 115。
+     *
+     * LIKE 用 name 字段，仅匹配**已浏览过**的目录（没扫过的搜不到）。
+     */
+    @Query(
+        """
+        SELECT * FROM dir_entries
+        WHERE accountId = :accountId AND name LIKE '%' || :keyword || '%'
+        ORDER BY isDir DESC, name ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchFileNames(
+        accountId: String,
+        keyword: String,
+        limit: Int = 200,
+    ): List<DirEntryEntity>
+
+    /** 按 itemId 查单条，用于拼路径时逐级向上找 */
+    @Query("SELECT * FROM dir_entries WHERE accountId = :accountId AND itemId = :itemId LIMIT 1")
+    suspend fun entryById(accountId: String, itemId: String): DirEntryEntity?
+
     @Query("SELECT * FROM dir_meta WHERE accountId = :accountId AND parentId = :parentId")
     suspend fun getMeta(accountId: String, parentId: String): DirMetaEntity?
 

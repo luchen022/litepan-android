@@ -20,6 +20,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Folder
@@ -81,6 +84,9 @@ fun FileScreen(
     val loadError by vm.loadError.collectAsStateWithLifecycle()
     val libraries by vm.libraries.collectAsStateWithLifecycle()
     val pendingImport by vm.pendingImport.collectAsStateWithLifecycle()
+    val query by vm.query.collectAsStateWithLifecycle()
+    val searchResults by vm.searchResults.collectAsStateWithLifecycle()
+    val searching by vm.searching.collectAsStateWithLifecycle()
 
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -191,11 +197,87 @@ fun FileScreen(
                 )
             }
 
+            // 本地搜索框：只查已缓存的目录结构，不发网络请求
+            OutlinedTextField(
+                value = query,
+                onValueChange = { vm.search(it) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                placeholder = {
+                    Text("搜索本地已浏览过的文件", fontSize = 14.sp)
+                },
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { vm.clearSearch() }) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "清除搜索",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium,
+                shape = RoundedCornerShape(10.dp),
+            )
+
             when {
                 account == null -> EmptyState(
                     title = "未添加账号",
                     hint = "请先在设置页完成 115 账号授权。",
                 )
+
+                // 搜索中 / 有搜索结果时，列表切到搜索结果
+                searchResults != null -> {
+                    val hits = searchResults.orEmpty()
+                    when {
+                        searching && hits.isEmpty() -> Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator()
+                        }
+
+                        hits.isEmpty() -> EmptyState(
+                            title = "本地没有匹配的文件",
+                            hint = "只搜索浏览过的目录。\n没进去过的目录不在本地缓存里，搜不到。",
+                        )
+
+                        else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            items(hits, key = { it.entry.itemId }) { hit ->
+                                SearchResultRow(
+                                    hit = hit,
+                                    isMedia = vm.isMedia(hit.entry),
+                                    onClick = {
+                                        when {
+                                            hit.entry.isDir -> {
+                                                vm.clearSearch()
+                                                vm.enterDirectory(hit.entry)
+                                            }
+                                            vm.isMedia(hit.entry) -> {
+                                                playingId = hit.entry.itemId
+                                                onPlay(hit.entry)
+                                            }
+                                            else -> scope.launch {
+                                                snackbar.showSnackbar("不是可播放的媒体文件")
+                                            }
+                                        }
+                                    },
+                                    onImportClick = { vm.requestImport(hit.entry) },
+                                )
+                            }
+                        }
+                    }
+                }
 
                 loading && entries.isEmpty() -> Box(
                     modifier = Modifier.fillMaxSize(),
@@ -244,6 +326,75 @@ fun FileScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+/** 搜索结果行：比普通文件行多显示一个所在路径 */
+@Composable
+private fun SearchResultRow(
+    hit: SearchHit,
+    isMedia: Boolean,
+    onClick: () -> Unit,
+    onImportClick: () -> Unit,
+) {
+    val item = hit.entry
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = if (item.isDir) Icons.Default.Folder else Icons.Default.Movie,
+            contentDescription = null,
+            modifier = Modifier.size(22.dp),
+            tint = if (item.isDir) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                item.name,
+                style = MaterialTheme.typography.bodyLarge,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                // 路径很重要：同名文件在不同目录时靠它区分
+                hit.path,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        if (isMedia) {
+            IconButton(onClick = onImportClick) {
+                Icon(
+                    Icons.Default.PlaylistAdd,
+                    contentDescription = "加入影视库",
+                    modifier = Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                Icons.Default.PlayArrow,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
         }
     }
 }

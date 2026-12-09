@@ -167,6 +167,35 @@ class DirectoryRepository(
     suspend fun listedDirIds(accountId: String) = db.dirDao().listedDirIds(accountId)
 
     /**
+     * 本地文件名搜索。
+     *
+     * 只查已缓存的目录结构，**不发任何网络请求**。
+     * 代价是搜不到没浏览过的目录 —— 这是刻意的取舍，
+     * 文件页搜索应该是「快速找回看过的东西」，不是全盘检索。
+     */
+    suspend fun searchLocal(accountId: String, keyword: String, limit: Int = 200) =
+        db.dirDao().searchFileNames(accountId, keyword, limit)
+
+    /**
+     * 从条目所在目录一路往上拼路径，用于搜索结果里显示它在哪里。
+     *
+     * 只读本地 dir_entries 表，零网络请求。
+     * 遇到找不到父目录（未缓存）就停下来，不硬凑。
+     */
+    suspend fun pathOf(accountId: String, itemId: String, maxDepth: Int = 8): String {
+        val parts = mutableListOf<String>()
+        var current = db.dirDao().entryById(accountId, itemId)?.parentId
+        var depth = 0
+        while (!current.isNullOrBlank() && current != "0" && depth < maxDepth) {
+            val parent = db.dirDao().entryById(accountId, current) ?: break
+            parts.add(0, parent.name)
+            current = parent.parentId
+            depth++
+        }
+        return if (parts.isEmpty()) "/" else "/" + parts.joinToString("/")
+    }
+
+    /**
      * 加载目录。默认读数据库，不发请求。
      * 只有 forceRefresh=true（用户点刷新）或 meta 为 dirty / 不存在时才请求。
      */
