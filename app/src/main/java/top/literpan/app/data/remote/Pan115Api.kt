@@ -30,6 +30,11 @@ class Pan115Api(
     private val userAgentProvider: () -> String,
     private val tokenProvider: () -> String?,
     private val onTokenExpired: suspend () -> String?,
+    /**
+     * 诊断日志出口。上传这类问题在 release 包没法看 logcat，
+     * 需要写进用户能翻到的文件里。null 表示不记录。
+     */
+    private val logSink: ((String) -> Unit)? = null,
 ) {
 
     private val moshi: Moshi = Moshi.Builder().add(KotlinJsonAdapterFactory()).build()
@@ -273,51 +278,63 @@ class Pan115Api(
                 .orEmpty()
 
             val contentType = "application/octet-stream"
-            val date = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", java.util.Locale.US)
-                .apply { timeZone = java.util.TimeZone.getTimeZone("GMT") }
-                .format(java.util.Date())
+            // OSS 要求 RFC 1123 格式：`Wed, 28 Dec 2022 10:27:41 GMT`
+            // 用 "z" 在部分 Locale/JDK 下会输出 "GMT+00:00"，签名直接对不上。
+            // 硬编码 "GMT" 字符串最稳。
+            val date = java.text.SimpleDateFormat(
+                "EEE, dd MMM yyyy HH:mm:ss 'GMT'", java.util.Locale.US,
+            ).apply {
+                timeZone = java.util.TimeZone.getTimeZone("GMT")
+            }.format(java.util.Date())
 
-            // OSS V1 签名：VERB + Content-MD5 + Content-Type + Date + CanonicalizedOSSHeaders + CanonicalizedResource
-            val ossHeaders = buildString {
-                if (callbackB64.isNotEmpty()) {
-                    append("x-oss-callback:").append(callbackB64).append("\n")
-                }
-                if (callbackVarB64.isNotEmpty()) {
-                    append("x-oss-callback-var:").append(callbackVarB64).append("\n")
-                }
-                append("x-oss-security-token:").append(securityToken).append("\n")
-            }
+            // OSS V1 签名：
+            // VERB + Content-MD5 + Content-Type + Date + CanonicalizedOSSHeaders + CanonicalizedResource
+            //
+            // CanonicalizedOSSHeaders 规则（阿里云文档）：
+            // - 所有 x-oss- 前缀的头，名字转小写
+            // - 按名称**字典序升序**排列
+            // - 键和值之间的空格要删掉
+            // - 每条以 \n 结尾
+            val ossHeaderPairs = buildList {
+                if (callbackB64.isNotEmpty()) add("x-oss-callback" to callbackB64)
+                if (callbackVarB64.isNotEmpty()) add("x-oss-callback-var" to callbackVarB64)
+                // 空值不能进签名 —— 否则签名里有、header 里却没有，必然不匹配
+                if (securityToken.isNotEmpty()) add("x-oss-security-token" to securityToken)
+            }.sortedBy { it.first }
+
+            val ossHeaders = ossHeaderPairs.joinToString("") { (k, v) -> "$k:$v\n" }
             val resource = "/$bucket/$objectKey"
             val stringToSign = "PUT\n\n$contentType\n$date\n$ossHeaders$resource"
             val signature = ossSignature(accessKeySecret, stringToSign)
 
+            // 失败时能直接对比，这是定位签名问题的唯一手段
+            logSink?.invoke(
+                "sign 串=" + stringToSign.replace("\n", "\\n") +
+                    " | bucket=$bucket endpoint=$endpoint key=$objectKey" +
+                    " | ak=${accessKeyId.take(8)}... sig=$signature"
+            )
+
             val url = "https://$bucket.$endpoint/$objectKey"
             val reqBuilder = Request.Builder()
                 .url(url)
-                .put(
-                    fileBytes.toRequestBody(contentType.toMediaType())
-                )
-                .header("Date", date)
+                .put(fileBytes.toRequestBody(contentType.toMediaType()))
+                // 显式设置，且**必须与签名串里的 Content-Type 完全一致**。
+                // 让 OkHttp 自己推断有可能带 charset，那样签名就对不上。
                 .header("Content-Type", contentType)
-                .header("x-oss-security-token", securityToken)
-                .header(
-                    "Authorization",
-                    "OSS $accessKeyId:$signature",
-                )
-            if (callbackB64.isNotEmpty()) {
-                reqBuilder.header("x-oss-callback", callbackB64)
-            }
-            if (callbackVarB64.isNotEmpty()) {
-                reqBuilder.header("x-oss-callback-var", callbackVarB64)
-            }
+                .header("Date", date)
+                .header("Authorization", "OSS $accessKeyId:$signature")
+            // x-oss-* 头统一从这里加，和签名用的 ossHeaderPairs 是同一份数据，
+            // 不会再出现「签名里有、请求里没有」或加两遍的问题
+            ossHeaderPairs.forEach { (k, v) -> reqBuilder.header(k, v) }
 
             client.newCall(reqBuilder.build()).execute().use { r ->
                 if (!r.isSuccessful) {
-                    val body = runCatching { r.body?.string()?.take(300) }.getOrNull()
-                    android.util.Log.e(
-                        "PosterUpload",
-                        "OSS 直传 HTTP ${r.code}，url=$url，响应=$body",
-                    )
+                    val body = runCatching { r.body?.string()?.take(500) }.getOrNull()
+                    // OSS 的错误响应里带 <StringToSign> 字段 —— 那是它认为该用的签名串，
+                    // 和上面记下的 sign 串一比就能立刻看出差在哪
+                    logSink?.invoke("HTTP ${r.code} url=$url 响应=$body")
+                } else {
+                    logSink?.invoke("HTTP ${r.code} 成功")
                 }
                 r.isSuccessful
             }

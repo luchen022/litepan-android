@@ -32,6 +32,7 @@ class AccountRepository(
     private val settings: SettingsStore,
     private val throttle: RequestThrottle = RequestThrottle(),
 ) {
+    private val appContext: Context = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** UA 缓存，供同步的 tokenProvider 回调使用 */
@@ -136,6 +137,8 @@ class AccountRepository(
             userAgentProvider = { cachedUserAgent },
             tokenProvider = { credentialStore.accessToken(accountId) },
             onTokenExpired = { refreshTokens(accountId)?.accessToken },
+            // 上传出问题时用户能在「诊断日志」里看到签名串和 OSS 响应
+            logSink = { msg -> CrashLogger.log(appContext, "OSS", msg) },
         )
     }
 
