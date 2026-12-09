@@ -184,19 +184,19 @@ fun ManualMetaDialog(entry: MediaEntryEntity, vm: LibraryViewModel, onDismiss: (
     var genresDirty by remember { mutableStateOf(false) }
 
     var actorsText by remember {
-        mutableStateOf(formatActors(existingActors.map { it.name to it.role }))
+        mutableStateOf(formatActorsText(existingActors.map { it.name to it.role }))
     }
-    var genresText by remember { mutableStateOf(existingGenres.joinToString(", ")) }
+    var genresText by remember { mutableStateOf(formatGenres(existingGenres)) }
 
     // 关联数据异步到达，只在用户没动过输入框时回填，避免冲掉已输入内容
     LaunchedEffect(existingActors) {
         if (!actorsDirty && existingActors.isNotEmpty()) {
-            actorsText = formatActors(existingActors.map { it.name to it.role })
+            actorsText = formatActorsText(existingActors.map { it.name to it.role })
         }
     }
     LaunchedEffect(existingGenres) {
         if (!genresDirty && existingGenres.isNotEmpty()) {
-            genresText = existingGenres.joinToString(", ")
+            genresText = formatGenres(existingGenres)
         }
     }
 
@@ -320,10 +320,8 @@ fun ManualMetaDialog(entry: MediaEntryEntity, vm: LibraryViewModel, onDismiss: (
         confirmButton = {
             TextButton(
                 onClick = {
-                    val actors = parseActors(actorsText)
-                    val genres = genresText.split(",", "，", "、")
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
+                    val actors = parseActorsText(actorsText)
+                    val genres = parseGenresText(genresText)
 
                     vm.saveManualMeta(
                         entryId = entry.id,
@@ -375,25 +373,6 @@ private fun Field(
         modifier = Modifier.fillMaxWidth(),
     )
 }
-
-/** 演员列表 → 文本。角色为空时只写名字 */
-private fun formatActors(list: List<Pair<String, String>>): String =
-    list.joinToString("\n") { (name, role) ->
-        if (role.isBlank()) name else "$name|$role"
-    }
-
-/** 文本 → 演员列表。一行一个，"名字|角色" 竖线后是角色 */
-private fun parseActors(text: String): List<Pair<String, String>> =
-    text.lines()
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .map { line ->
-            if (line.contains("|")) {
-                line.substringBefore("|").trim() to line.substringAfter("|").trim()
-            } else {
-                line to ""
-            }
-        }
 
 /**
  * NFO 原文编辑器。
