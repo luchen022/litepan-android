@@ -357,11 +357,22 @@ class Pan115Api(
             }.format(java.util.Date())
 
             // ---- CanonicalizedOSSHeaders：所有 x-oss-* 头，小写、字典序、键值间无空格
-            val ossHeaders = buildList {
-                add("x-oss-security-token:$securityToken")
-                if (callbackB64.isNotEmpty()) add("x-oss-callback:$callbackB64")
-                if (callbackVarB64.isNotEmpty()) add("x-oss-callback-var:$callbackVarB64")
-            }.sorted().joinToString("") { "$it\n" }
+            //
+            // **必须按「名称」排序，不能按「名称:值」整体字符串排序。**
+            // 这是个隐蔽的坑：
+            //   按名称比：x-oss-callback 是 x-oss-callback-var 的前缀，短的在前 ✓
+            //   按整串比：x-oss-callback-var... 里前缀后是 '-' (0x2D)，
+            //            x-oss-callback:... 里前缀后是 ':' (0x3A)，
+            //            '-' < ':'，于是 -var 排到了 callback 前面 ✗
+            // 顺序一错，签名必然不匹配 —— OSS 返回的 <StringToSign> 就是这个差异。
+            val ossHeaderPairs = buildList {
+                add("x-oss-security-token" to securityToken)
+                if (callbackB64.isNotEmpty()) add("x-oss-callback" to callbackB64)
+                if (callbackVarB64.isNotEmpty()) add("x-oss-callback-var" to callbackVarB64)
+            }.sortedBy { it.first }
+
+            val ossHeaders = ossHeaderPairs
+                .joinToString("") { (k, v) -> "$k:$v\n" }
 
             // ---- CanonicalizedResource
             val resource = "/$bucket/$objectKey"
