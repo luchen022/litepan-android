@@ -552,19 +552,25 @@ class LibraryRepository(
             )
 
             val api = accounts.apiFor(entry.accountId)
-            val uploader = SmallFileUploader(api)
+            val uploader = SmallFileUploader(api) { msg ->
+                CrashLogger.log(appContext, "UploadAll", msg)
+            }
             val ok = mutableListOf<String>()
             val failed = mutableListOf<String>()
+            val skipped = mutableListOf<String>()
 
             files.forEach { item ->
                 when (val r = uploader.upload(entry.remoteParentId, item.name, item.file)) {
-                    is SmallFileUploader.Result.Success -> ok.add(item.name)
-                    is SmallFileUploader.Result.Failure -> failed.add("${item.name}（${r.reason}）")
+                    is SmallFileUploader.Result.Success ->
+                        if (r.skipped) skipped.add(item.name) else ok.add(item.name)
+                    is SmallFileUploader.Result.Failure ->
+                        failed.add("${item.name}（${r.reason}）")
                 }
             }
 
             val summary = buildString {
                 append("成功 ${ok.size} 个")
+                if (skipped.isNotEmpty()) append("，跳过 ${skipped.size} 个（同名已存在）")
                 if (failed.isNotEmpty()) {
                     append("，失败 ${failed.size} 个：")
                     append(failed.joinToString("；"))
@@ -586,7 +592,9 @@ class LibraryRepository(
     ): String {
         return try {
             val api = accounts.apiFor(entry.accountId)
-            val uploader = SmallFileUploader(api)
+            val uploader = SmallFileUploader(api) { msg ->
+                CrashLogger.log(appContext, "PosterUpload", msg)
+            }
             val parentId = entry.remoteParentId
 
             CrashLogger.log(

@@ -19,7 +19,12 @@ import kotlinx.coroutines.withContext
  */
 class SmallFileUploader(
     private val api: Pan115Api,
+    /** 诊断日志出口。release 包看不到 logcat，冲突处理这类细节必须留痕 */
+    private val logSink: ((String) -> Unit)? = null,
 ) {
+
+    /** 同名文件的处理策略 */
+    enum class ConflictPolicy { OVERWRITE, KEEP_BOTH, SKIP }
 
     private companion object {
         const val TAG = "PosterUpload"
@@ -29,8 +34,11 @@ class SmallFileUploader(
 
     /** 上传结果 */
     sealed interface Result {
-        /** 成功。viaInstant=true 表示命中秒传，没传字节 */
-        data class Success(val viaInstant: Boolean) : Result
+        /** 成功。viaInstant=true 表示命中秒传；skipped=true 表示因已存在而跳过 */
+        data class Success(
+            val viaInstant: Boolean,
+            val skipped: Boolean = false,
+        ) : Result
 
         /** 失败，附原因 */
         data class Failure(val reason: String) : Result
@@ -47,6 +55,14 @@ class SmallFileUploader(
         targetDirId: String,
         fileName: String,
         file: File,
+        /**
+         * 同名文件已存在时怎么处理。
+         *
+         * - [ConflictPolicy.OVERWRITE]：先删旧的再传（默认，和 LitePan 一致）
+         * - [ConflictPolicy.KEEP_BOTH]：改名成 `xxx (1).jpg` 再传
+         * - [ConflictPolicy.SKIP]：已存在就跳过
+         */
+        conflict: ConflictPolicy = ConflictPolicy.OVERWRITE,
     ): Result = withContext(Dispatchers.IO) {
         try {
             if (!file.exists() || file.length() == 0L) {
@@ -57,10 +73,41 @@ class SmallFileUploader(
             val preid = sha1(bytes, limit = 128 * 1024)
             android.util.Log.d(TAG, "上传 $fileName，${bytes.size} 字节，sha1=$fullSha1")
 
+            // ---- 0. 冲突处理
+            // 115 不会自动覆盖：同名文件直接上传会**并排出现两个**。
+            // 必须先查目录、删掉旧的，才能达到「覆盖」的效果。
+            var finalName = fileName
+            val existing = findExisting(targetDirId, fileName)
+            if (existing != null) {
+                logSink?.invoke(
+                    "已存在同名文件 $fileName（id=${existing.first}），策略=$conflict"
+                )
+                when (conflict) {
+                    ConflictPolicy.SKIP -> return@withContext Result.Success(
+                        viaInstant = true,
+                        skipped = true,
+                    )
+
+                    ConflictPolicy.KEEP_BOTH -> {
+                        finalName = keepBothName(targetDirId, fileName)
+                        logSink?.invoke("改名后上传：$finalName")
+                    }
+
+                    ConflictPolicy.OVERWRITE -> {
+                        runCatching { api.deleteFiles(listOf(existing.first)) }
+                            .onFailure {
+                                logSink?.invoke(
+                                    "删除旧文件失败：${it.message}（继续上传，可能产生重复）"
+                                )
+                            }
+                    }
+                }
+            }
+
             // ---- 1. 初始化
             var init = api.uploadInit(
                 target = targetDirId,
-                fileName = fileName,
+                fileName = finalName,
                 size = bytes.size.toLong(),
                 sha1 = fullSha1,
                 preid = preid,
@@ -100,7 +147,7 @@ class SmallFileUploader(
                 )
                 init = api.uploadInit(
                     target = targetDirId,
-                    fileName = fileName,
+                    fileName = finalName,
                     size = bytes.size.toLong(),
                     sha1 = fullSha1,
                     preid = preid,
@@ -157,6 +204,52 @@ class SmallFileUploader(
             Result.Failure(e.message ?: "上传异常")
         }
     }
+
+    /**
+     * 在目标目录里找同名文件，返回 (fileId, 实际文件名)。
+     *
+     * 115 的列表接口按页返回，这里只查第一页（limit 较大）——
+     * 海报/NFO 所在目录通常不会塞几百个文件。查不到就当不存在。
+     */
+    private suspend fun findExisting(
+        targetDirId: String,
+        fileName: String,
+    ): Pair<String, String>? = runCatching {
+        val page = api.listFiles(cid = targetDirId, limit = 200, offset = 0, showDir = false)
+        val target = fileName.lowercase()
+        val match = page.data.firstOrNull { item ->
+            (item.fileName ?: item.fn)?.lowercase() == target
+        } ?: return@runCatching null
+        val id = match.fileId ?: match.fid ?: return@runCatching null
+        id to (match.fileName ?: match.fn ?: fileName)
+    }.getOrNull()
+
+    /**
+     * 生成一个不冲突的新名字：`xxx (1).jpg` / `xxx (2).jpg` ...
+     *
+     * 和 LitePan `KeepBothName` 的行为一致。
+     */
+    private suspend fun keepBothName(targetDirId: String, fileName: String): String =
+        runCatching {
+            val existingNames = api
+                .listFiles(cid = targetDirId, limit = 200, offset = 0, showDir = false)
+                .data
+                .mapNotNull { it.fileName ?: it.fn }
+                .toSet()
+
+            if (fileName !in existingNames) return@runCatching fileName
+
+            val dot = fileName.lastIndexOf('.')
+            val base = if (dot > 0) fileName.substring(0, dot) else fileName
+            val ext = if (dot > 0) fileName.substring(dot) else ""
+            var i = 1
+            while (i < 1000) {
+                val candidate = "$base ($i)$ext"
+                if (candidate !in existingNames) return@runCatching candidate
+                i++
+            }
+            fileName
+        }.getOrDefault(fileName)
 
     /** 解析 "2392148-2392298" 这种区间，返回 [start, end]（含两端） */
     private fun parseSignRange(spec: String): Pair<Long, Long>? {

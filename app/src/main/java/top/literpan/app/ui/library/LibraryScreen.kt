@@ -37,7 +37,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -99,6 +101,8 @@ fun LibraryScreen(
     var showLibraryMenu by remember { mutableStateOf(false) }
     var detailEntry by remember { mutableStateOf<MediaEntryEntity?>(null) }
     var showEditFor by remember { mutableStateOf<MediaEntryEntity?>(null) }
+    // 上传确认弹窗：覆盖会先删网盘旧文件，需要用户确认
+    var uploadConfirmFor by remember { mutableStateOf<MediaEntryEntity?>(null) }
 
     val currentLibrary = libraries.firstOrNull { it.id == selectedId }
 
@@ -386,7 +390,7 @@ fun LibraryScreen(
                 },
                 onEdit = { showEditFor = entry },
                 onEditNfo = { vm.openNfoEditor(entry.id) },
-                onUploadToCloud = { vm.uploadAllToCloud(entry.id) },
+                onUploadToCloud = { uploadConfirmFor = entry },
                 onReparseNfo = { vm.reparseNfo(entry.id) },
                 onOpenActor = { name ->
                     detailEntry = null
@@ -411,6 +415,45 @@ fun LibraryScreen(
                 },
             )
         }
+    }
+
+    // 上传确认：覆盖会先删网盘上的旧文件，必须让用户知道
+    uploadConfirmFor?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { uploadConfirmFor = null },
+            title = { Text("上传到网盘") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "会把这个条目的 NFO 和图片传到视频所在的网盘目录：",
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        "· meta.nfo\n· 海报（poster）\n· 背景图（fanart）\n· 缩略图（thumb）",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "网盘上已有同名文件时会**先删除旧文件再上传**，" +
+                            "保证不会出现两个同名的。这是「覆盖」行为。",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val id = entry.id
+                        uploadConfirmFor = null
+                        vm.uploadAllToCloud(id)
+                    },
+                ) { Text("覆盖并上传") }
+            },
+            dismissButton = {
+                TextButton(onClick = { uploadConfirmFor = null }) { Text("取消") }
+            },
+        )
     }
 
     // NFO 原文编辑器
