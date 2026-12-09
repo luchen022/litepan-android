@@ -513,11 +513,13 @@ fun PlayerScreen(
             ) {
                 Text(msg, color = Color.White, fontSize = 14.sp)
             }
-            // 3 秒后自动消失
+            // 只有「结果类」提示才自动消失。
+            // 「正在截取…」这种中间状态不能定时清掉 ——
+            // 一旦超时没返回，提示消失、又没出图，就成了「等会没反应」。
             LaunchedEffect(msg) {
+                if (msg.endsWith("…")) return@LaunchedEffect
                 kotlinx.coroutines.delay(3000)
                 captureMessage = null
-                capturing = false
             }
         }
 
