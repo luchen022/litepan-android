@@ -175,7 +175,7 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         val temp = java.io.File(appContext.cacheDir, "literpan_export.zip")
         runCatching { temp.delete() }
 
-        val accounts = accountList.value.map { it.id to it.displayName }
+        val accounts = accountList.value.map { it.id to it.name }
         val result = container.backupService.export(
             targetZip = temp,
             accounts = accounts,
