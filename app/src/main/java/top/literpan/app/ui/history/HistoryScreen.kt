@@ -18,6 +18,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.viewmodel.compose.viewModel
+import top.literpan.app.ui.library.EntryDetailScreen
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -46,15 +51,60 @@ import top.literpan.app.domain.PlaybackProgress
  *
  * 只列「播过一段、还没看完」的条目，按最近播放时间倒序。
  * 每行带播放进度条 —— 用户关心的就是「看到哪了」。
+ *
+ * 点条目进**详情页**，和影视库首页一致。
+ * 之前是直接开播，用户点错了就没法回看简介、演员这些信息。
+ * 真正开始播放在详情页里点。
  */
 @Composable
 fun HistoryScreen(
     container: AppContainer,
     onPlayEntry: (entryId: String, title: String) -> Unit,
+    vm: HistoryViewModel = viewModel(
+        viewModelStoreOwner = LocalContext.current as androidx.activity.ComponentActivity,
+    ) { HistoryViewModel(container) },
 ) {
     val items by remember(container) {
         container.libraryRepository.observeContinueWatching(100)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val actorRows by vm.actors.collectAsStateWithLifecycle()
+    val genreRows by vm.genres.collectAsStateWithLifecycle()
+
+    // 当前打开的详情条目
+    var detailEntry by remember { mutableStateOf<MediaEntryEntity?>(null) }
+
+    // 返回键：详情页开着时先退出详情，而不是退出整个页面
+    BackHandler(enabled = detailEntry != null) {
+        detailEntry = null
+        vm.clearRelations()
+    }
+
+    detailEntry?.let { opened ->
+        // 列表里的数据可能已更新（比如刚播过），优先用最新的
+        val latest = items.firstOrNull { it.id == opened.id } ?: opened
+        EntryDetailScreen(
+            entry = latest,
+            actorRows = actorRows,
+            genreRows = genreRows,
+            onBack = {
+                detailEntry = null
+                vm.clearRelations()
+            },
+            onPlay = {
+                detailEntry = null
+                vm.clearRelations()
+                onPlayEntry(latest.id, latest.title.ifBlank { latest.remoteFileName })
+            },
+            // 历史页只读：不显示编辑入口，避免和影视库页状态打架
+            onEdit = {},
+            onReparseNfo = {},
+            onOpenActor = {},
+            onOpenGenre = {},
+            showEditActions = false,
+        )
+        return
+    }
 
     if (items.isEmpty()) {
         Box(
@@ -87,7 +137,9 @@ fun HistoryScreen(
             HistoryRow(
                 entry = entry,
                 onClick = {
-                    onPlayEntry(entry.id, entry.displayTitle)
+                    // 进详情，不直接播
+                    detailEntry = entry
+                    vm.loadRelations(entry.id)
                 },
             )
         }

@@ -162,6 +162,39 @@ object CrashLogger {
         }
     }
 
+    // ---------------------------------------------------------------- 诊断日志
+
+    /**
+     * 写一条诊断日志（非崩溃）。
+     *
+     * release 包拿不到 logcat，上传这类「不影响使用但就是失败」的问题
+     * 必须留痕，否则用户只能看到一句「115 API 错误」，无从定位。
+     */
+    fun log(context: Context, tag: String, message: String) {
+        runCatching {
+            val dir = File(context.filesDir, "literpan").apply { mkdirs() }
+            val file = File(dir, "diagnose.log")
+            // 超过 64KB 截断保留后半段，避免无限增长
+            if (file.exists() && file.length() > 64 * 1024) {
+                val text = file.readText().takeLast(32 * 1024)
+                file.writeText(text)
+            }
+            val time = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())
+            file.appendText("[$time] $tag: $message\n")
+        }
+    }
+
+    /** 读取诊断日志 */
+    fun readDiagnose(context: Context): String? {
+        val file = File(File(context.filesDir, "literpan"), "diagnose.log")
+        return runCatching { file.readText() }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    /** 清空诊断日志 */
+    fun clearDiagnose(context: Context) {
+        runCatching { File(File(context.filesDir, "literpan"), "diagnose.log").delete() }
+    }
+
     /** 读取最近的崩溃记录，没有则返回 null */
     fun read(context: Context): String? {
         val file = File(File(context.filesDir, "literpan"), FILE_NAME)

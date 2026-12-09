@@ -71,6 +71,10 @@ fun SettingsScreen(
     // 用可重读的状态：清除后要立刻变回「没有记录」，
     // 之前用 remember 只读一次，清完界面上还是旧内容。
     var crashLog by remember { mutableStateOf(top.literpan.app.data.CrashLogger.read(ctx)) }
+    var diagnoseLog by remember {
+        mutableStateOf(top.literpan.app.data.CrashLogger.readDiagnose(ctx))
+    }
+    var showDiagnose by remember { mutableStateOf(false) }
     val stats by vm.perAccountStats.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
 
@@ -205,6 +209,18 @@ fun SettingsScreen(
                     },
                 )
                 ItemRow(
+                    title = "诊断日志",
+                    subtitle = if (diagnoseLog.isNullOrBlank()) {
+                        "没有记录（上传等失败的详细信息会记在这里）"
+                    } else {
+                        "有记录，点击查看"
+                    },
+                    onClick = {
+                        diagnoseLog = top.literpan.app.data.CrashLogger.readDiagnose(ctx)
+                        if (!diagnoseLog.isNullOrBlank()) showDiagnose = true
+                    },
+                )
+                ItemRow(
                     title = "开源许可",
                     subtitle = "基于 LitePan，PolyForm Noncommercial 1.0.0，禁止商用",
                 )
@@ -241,6 +257,40 @@ fun SettingsScreen(
                         top.literpan.app.data.CrashLogger.clear(ctx)
                         crashLog = null
                         showCrash = false
+                    },
+                ) { Text("清除") }
+            },
+        )
+    }
+
+    if (showDiagnose && !diagnoseLog.isNullOrBlank()) {
+        AlertDialog(
+            onDismissRequest = { showDiagnose = false },
+            title = { Text("诊断日志") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            diagnoseLog!!,
+                            fontSize = 10.sp,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDiagnose = false }) { Text("关闭") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        top.literpan.app.data.CrashLogger.clearDiagnose(ctx)
+                        diagnoseLog = null
+                        showDiagnose = false
                     },
                 ) { Text("清除") }
             },

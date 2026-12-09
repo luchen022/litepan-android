@@ -116,8 +116,17 @@ data class Pan115UserInfo(
  */
 @JsonClass(generateAdapter = false)
 data class Pan115UploadInit(
-    /** 2 = 命中秒传；6/7/8 = 需要二次校验；其它 = 正常上传 */
+    /**
+     * 上传状态。**只有两个值**：
+     * 1 = 非秒传（要传字节），2 = 命中秒传。
+     *
+     * 注意：二次认证不是看 status，而是看外层 code（700/701/702）。
+     */
     @Json(name = "status") val status: Int? = null,
+    /** 外层状态码。700 = 二次验证失败，701 = 需要认证签名，702 = 签名认证失败 */
+    @Json(name = "code") val code: Long? = null,
+    /** 来自 init 响应里的 pick_code，续传要用 */
+    @Json(name = "pick_code") val pickCode: String? = null,
     @Json(name = "file_id") val fileId: String? = null,
     @Json(name = "bucket") val bucket: String? = null,
     @Json(name = "object") val objectKey: String? = null,

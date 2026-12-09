@@ -483,6 +483,11 @@ class LibraryRepository(
             val uploader = SmallFileUploader(api)
             val parentId = entry.remoteParentId
 
+            CrashLogger.log(
+                appContext, "PosterUpload",
+                "开始上传 target=$parentId 竖版=${portrait.length()}B 横版=${landscape.length()}B",
+            )
+
             val base = entry.remoteFileName.substringBeforeLast('.', entry.remoteFileName)
             val p1 = uploader.upload(
                 targetDirId = parentId,
@@ -495,7 +500,7 @@ class LibraryRepository(
                 file = landscape,
             )
 
-            when {
+            val result = when {
                 p1 is SmallFileUploader.Result.Success &&
                     p2 is SmallFileUploader.Result.Success ->
                     "已上传到网盘同目录"
@@ -505,7 +510,10 @@ class LibraryRepository(
 
                 else -> "横版上传失败，竖版已上传"
             }
+            CrashLogger.log(appContext, "PosterUpload", "结果：$result")
+            result
         } catch (e: Exception) {
+            CrashLogger.log(appContext, "PosterUpload", "异常：${e.message}")
             "上传失败：${e.message}（本地已保存）"
         }
     }

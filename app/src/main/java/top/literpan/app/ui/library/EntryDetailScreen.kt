@@ -75,6 +75,8 @@ fun EntryDetailScreen(
     onReparseNfo: () -> Unit,
     onOpenActor: (String) -> Unit,
     onOpenGenre: (String) -> Unit,
+    /** 是否显示编辑/重解析入口。历史页等只读场景传 false */
+    showEditActions: Boolean = true,
 ) {
     // 构造展示数据。传入的都是已结构化好的数据，不做任何 JSON 解析。
     val data = remember(entry, actorRows, genreRows) {
@@ -139,8 +141,14 @@ fun EntryDetailScreen(
                     Icon(Icons.Default.ArrowBack, contentDescription = "返回", tint = Color.White)
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = onEdit) {
-                    Icon(Icons.Default.Edit, contentDescription = "编辑信息", tint = Color.White)
+                if (showEditActions) {
+                    IconButton(onClick = onEdit) {
+                        Icon(
+                            Icons.Default.Edit,
+                            contentDescription = "编辑信息",
+                            tint = Color.White,
+                        )
+                    }
                 }
             }
 

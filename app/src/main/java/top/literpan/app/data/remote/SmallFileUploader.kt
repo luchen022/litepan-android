@@ -21,6 +21,12 @@ class SmallFileUploader(
     private val api: Pan115Api,
 ) {
 
+    private companion object {
+        const val TAG = "PosterUpload"
+        /** 二次认证状态码：700 验证失败 / 701 需要签名 / 702 签名失败 */
+        val SECOND_AUTH_CODES = listOf(700L, 701L, 702L)
+    }
+
     /** 上传结果 */
     sealed interface Result {
         /** 成功。viaInstant=true 表示命中秒传，没传字节 */
@@ -49,6 +55,7 @@ class SmallFileUploader(
             val bytes = file.readBytes()
             val fullSha1 = sha1(bytes)
             val preid = sha1(bytes, limit = 128 * 1024)
+            android.util.Log.d(TAG, "上传 $fileName，${bytes.size} 字节，sha1=$fullSha1")
 
             // ---- 1. 初始化
             var init = api.uploadInit(
@@ -59,21 +66,38 @@ class SmallFileUploader(
                 preid = preid,
             ) ?: return@withContext Result.Failure("upload/init 无响应")
 
+            android.util.Log.d(
+                TAG,
+                "init 返回 status=${init.status} code=${init.code} " +
+                    "bucket=${init.bucket} object=${init.objectKey} " +
+                    "signCheck=${init.signCheck} signKey=${init.signKey?.take(12)}",
+            )
+
             // 命中秒传，直接完成
             if (init.status == 2) {
+                android.util.Log.d(TAG, "命中秒传，无需传字节")
                 return@withContext Result.Success(viaInstant = true)
             }
 
-            // ---- 2. 二次校验
-            if (init.status in listOf(6, 7, 8)) {
+            // ---- 2. 二次认证
+            // 关键：二次认证的判据是**外层 code**（700/701/702），不是 status。
+            // status 只有 1（非秒传）和 2（秒传）两个值。
+            if (init.code in SECOND_AUTH_CODES) {
+                android.util.Log.d(TAG, "需要二次认证，code=${init.code}")
                 val signCheck = init.signCheck
                 val signKey = init.signKey
                 if (signCheck.isNullOrBlank() || signKey.isNullOrBlank()) {
-                    return@withContext Result.Failure("需要二次校验但缺少 sign_check / sign_key")
+                    return@withContext Result.Failure(
+                        "需要二次认证但缺少 sign_check / sign_key（code=${init.code}）"
+                    )
                 }
                 val range = parseSignRange(signCheck)
                     ?: return@withContext Result.Failure("sign_check 格式异常：$signCheck")
                 val signVal = sha1Range(bytes, range.first, range.second)
+                android.util.Log.d(
+                    TAG,
+                    "二次认证区间 ${range.first}-${range.second}，signVal=$signVal",
+                )
                 init = api.uploadInit(
                     target = targetDirId,
                     fileName = fileName,
@@ -82,17 +106,32 @@ class SmallFileUploader(
                     preid = preid,
                     signKey = signKey,
                     signVal = signVal,
-                ) ?: return@withContext Result.Failure("二次校验 init 无响应")
+                ) ?: return@withContext Result.Failure("二次认证 init 无响应")
+
+                android.util.Log.d(
+                    TAG,
+                    "二次认证后 status=${init.status} code=${init.code}",
+                )
 
                 if (init.status == 2) {
                     return@withContext Result.Success(viaInstant = true)
                 }
+                if (init.code != null && init.code != 0L && init.status != 1) {
+                    return@withContext Result.Failure(
+                        "二次认证后仍有错误（code=${init.code}）"
+                    )
+                }
             }
 
-            // ---- 3. 取 STS 凭证并直传
+            // ---- 3. 取 STS 凭证
             val token = api.uploadToken()
                 ?: return@withContext Result.Failure("get_token 无响应，可能账号未开通上传")
+            android.util.Log.d(
+                TAG,
+                "STS endpoint=${token.endpoint} keyId=${token.accessKeyId?.take(8)}",
+            )
 
+            // bucket/object 来自 init 响应，不是 get_token
             if (init.bucket.isNullOrBlank() || init.objectKey.isNullOrBlank()) {
                 return@withContext Result.Failure(
                     "upload/init 未返回 bucket / object，无法直传"
@@ -100,6 +139,7 @@ class SmallFileUploader(
             }
 
             val ok = api.uploadToOss(token = token, init = init, fileBytes = bytes)
+            android.util.Log.d(TAG, "OSS 直传结果：$ok")
             if (!ok) {
                 return@withContext Result.Failure(
                     "OSS 直传失败（签名不匹配或凭证过期）"
@@ -107,6 +147,7 @@ class SmallFileUploader(
             }
             Result.Success(viaInstant = false)
         } catch (e: Exception) {
+            android.util.Log.e(TAG, "上传异常", e)
             Result.Failure(e.message ?: "上传异常")
         }
     }

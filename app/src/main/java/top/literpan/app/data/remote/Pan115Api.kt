@@ -200,8 +200,16 @@ class Pan115Api(
         signKey: String? = null,
         signVal: String? = null,
     ): Pan115UploadInit? {
+        // target 必须是 U_1_<目录id> 格式。U_1_ 是固定前缀，
+        // 后面的数字是目录 id（根目录用 0）。
+        // 直接传裸目录 id 会被 115 拒绝 —— 这是「115 API 错误」的来源。
+        val normalizedTarget = when {
+            target.startsWith("U_1_") -> target
+            target.isBlank() -> "U_1_0"
+            else -> "U_1_$target"
+        }
         val builder = FormBody.Builder()
-            .add("target", target)
+            .add("target", normalizedTarget)
             .add("file_name", fileName)
             .add("file_size", size.toString())
             .add("fileid", sha1.uppercase())
@@ -210,8 +218,15 @@ class Pan115Api(
             builder.add("sign_key", signKey)
             builder.add("sign_val", signVal.uppercase())
         }
-        val raw = request("POST", Pan115Protocol.PATH_UPLOAD_INIT, null, builder.build())
-        return decode<UploadInitEnvelope>(raw)?.data ?: decode<Pan115UploadInit>(raw)
+        val raw = requestAllowBusinessError(
+            "POST", Pan115Protocol.PATH_UPLOAD_INIT, builder.build(),
+        )
+        // 外层 code 是二次认证的判据（700/701/702），必须带进结果里
+        val outerCode = decode<StateProbe>(raw)?.code
+        val data = decode<UploadInitEnvelope>(raw)?.data
+            ?: decode<Pan115UploadInit>(raw)
+            ?: return null
+        return data.copy(code = data.code ?: outerCode)
     }
 
     /**
@@ -297,6 +312,13 @@ class Pan115Api(
             }
 
             client.newCall(reqBuilder.build()).execute().use { r ->
+                if (!r.isSuccessful) {
+                    val body = runCatching { r.body?.string()?.take(300) }.getOrNull()
+                    android.util.Log.e(
+                        "PosterUpload",
+                        "OSS 直传 HTTP ${r.code}，url=$url，响应=$body",
+                    )
+                }
                 r.isSuccessful
             }
         }.getOrDefault(false)
@@ -329,6 +351,62 @@ class Pan115Api(
             val refreshed = onTokenExpired() ?: throw AuthExpiredException()
             throttle.acquire()
             execute(method, path, query, form, refreshed, extraUa)
+        }
+    }
+
+    /**
+     * 与 [request] 相同，但**不把业务失败当异常**。
+     *
+     * upload/init 需要二次认证时返回 state=false + code=700/701/702，
+     * 调用方要拿到这个 code 和 sign_key / sign_check 继续走下去。
+     * 如果这里抛异常，二次认证流程永远走不到。
+     */
+    private suspend fun requestAllowBusinessError(
+        method: String,
+        path: String,
+        form: FormBody,
+    ): String = withContext(Dispatchers.IO) {
+        throttle.acquire()
+        val token = tokenProvider()
+        try {
+            executeRaw(method, path, null, form, token)
+        } catch (e: AuthExpiredException) {
+            val refreshed = onTokenExpired() ?: throw AuthExpiredException()
+            throttle.acquire()
+            executeRaw(method, path, null, form, refreshed)
+        }
+    }
+
+    /** 只做 HTTP 层检查，不校验响应外壳的 state */
+    private fun executeRaw(
+        method: String,
+        path: String,
+        query: String?,
+        form: FormBody?,
+        token: String?,
+    ): String {
+        val url = buildString {
+            append(Pan115Protocol.BASE_URL).append(path)
+            if (!query.isNullOrBlank()) append("?").append(query)
+        }
+        val body = form ?: if (method == "POST") FormBody.Builder().build() else null
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", userAgentProvider())
+            .header("Accept", "application/json, text/plain, */*")
+        if (!token.isNullOrBlank()) builder.header("Authorization", "Bearer $token")
+        builder.method(method, body)
+
+        val resp = try {
+            client.newCall(builder.build()).execute()
+        } catch (e: IOException) {
+            throw RetryableException("网络请求失败：${e.message}", e)
+        }
+        resp.use { r ->
+            val text = r.body?.string().orEmpty()
+            if (r.code == 401) throw AuthExpiredException()
+            if (text.isBlank()) throw Pan115Exception(0, "115 返回空响应")
+            return text
         }
     }
 
