@@ -260,88 +260,167 @@ class Pan115Api(
         token: Pan115UploadToken,
         init: Pan115UploadInit,
         fileBytes: ByteArray,
+        fileSha1: String = "",
     ): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            val endpoint = token.endpoint?.removePrefix("https://")?.removePrefix("http://")
-                ?: return@runCatching false
-            val bucket = init.bucket ?: return@runCatching false
-            val objectKey = init.objectKey ?: return@runCatching false
-            val accessKeyId = token.accessKeyId ?: return@runCatching false
-            val accessKeySecret = token.accessKeySecret ?: return@runCatching false
-            val securityToken = token.securityToken ?: return@runCatching false
+            val endpoint = normalizeOssEndpoint(token.endpoint ?: return@runCatching false)
+            val bucket = init.bucket?.trim().orEmpty()
+            val objectKey = init.objectKey?.trim()?.let { it.trimStart('/') }.orEmpty()
+            val accessKeyId = token.accessKeyId.orEmpty()
+            val accessKeySecret = token.accessKeySecret.orEmpty()
+            val securityToken = token.securityToken.orEmpty()
 
-            val callbackB64 = init.callback?.callback
-                ?.let { android.util.Base64.encodeToString(it.toByteArray(), android.util.Base64.NO_WRAP) }
+            if (endpoint.isEmpty() || bucket.isEmpty() || objectKey.isEmpty() ||
+                accessKeyId.isEmpty() || accessKeySecret.isEmpty() || securityToken.isEmpty()
+            ) {
+                logSink?.invoke(
+                    "凭证不完整 endpoint=$endpoint bucket=$bucket key=$objectKey " +
+                        "ak=${accessKeyId.isNotEmpty()} sk=${accessKeySecret.isNotEmpty()}"
+                )
+                return@runCatching false
+            }
+
+            // ---- 回调信息：callback 和 callback_var 是两个独立字段
+            val (callbackRaw, callbackVarRaw) = extractOssCallback(init, fileSha1)
+            val callbackB64 = callbackRaw
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { b64(it) }
                 .orEmpty()
-            val callbackVarB64 = init.callback?.callbackVar
-                ?.let { android.util.Base64.encodeToString(it.toByteArray(), android.util.Base64.NO_WRAP) }
+            val callbackVarB64 = callbackVarRaw
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { b64(it) }
                 .orEmpty()
 
             val contentType = "application/octet-stream"
-            // OSS 要求 RFC 1123 格式：`Wed, 28 Dec 2022 10:27:41 GMT`
-            // 用 "z" 在部分 Locale/JDK 下会输出 "GMT+00:00"，签名直接对不上。
-            // 硬编码 "GMT" 字符串最稳。
+            // OSS 要求 RFC 1123：`Wed, 28 Dec 2022 10:27:41 GMT`
             val date = java.text.SimpleDateFormat(
                 "EEE, dd MMM yyyy HH:mm:ss 'GMT'", java.util.Locale.US,
             ).apply {
                 timeZone = java.util.TimeZone.getTimeZone("GMT")
             }.format(java.util.Date())
 
-            // OSS V1 签名：
-            // VERB + Content-MD5 + Content-Type + Date + CanonicalizedOSSHeaders + CanonicalizedResource
-            //
-            // CanonicalizedOSSHeaders 规则（阿里云文档）：
-            // - 所有 x-oss- 前缀的头，名字转小写
-            // - 按名称**字典序升序**排列
-            // - 键和值之间的空格要删掉
-            // - 每条以 \n 结尾
-            val ossHeaderPairs = buildList {
-                if (callbackB64.isNotEmpty()) add("x-oss-callback" to callbackB64)
-                if (callbackVarB64.isNotEmpty()) add("x-oss-callback-var" to callbackVarB64)
-                // 空值不能进签名 —— 否则签名里有、header 里却没有，必然不匹配
-                if (securityToken.isNotEmpty()) add("x-oss-security-token" to securityToken)
-            }.sortedBy { it.first }
+            // ---- CanonicalizedOSSHeaders：所有 x-oss-* 头，小写、字典序、键值间无空格
+            val ossHeaders = buildList {
+                add("x-oss-security-token:$securityToken")
+                if (callbackB64.isNotEmpty()) add("x-oss-callback:$callbackB64")
+                if (callbackVarB64.isNotEmpty()) add("x-oss-callback-var:$callbackVarB64")
+            }.sorted().joinToString("") { "$it\n" }
 
-            val ossHeaders = ossHeaderPairs.joinToString("") { (k, v) -> "$k:$v\n" }
+            // ---- CanonicalizedResource
             val resource = "/$bucket/$objectKey"
-            val stringToSign = "PUT\n\n$contentType\n$date\n$ossHeaders$resource"
+
+            // ---- 待签名串
+            // VERB + Content-MD5 + Content-Type + Date + CanonicalizedOSSHeaders + CanonicalizedResource
+            val stringToSign = listOf(
+                "PUT",
+                "",              // Content-MD5 空
+                contentType,
+                date,
+                ossHeaders + resource,
+            ).joinToString("\n")
+
             val signature = ossSignature(accessKeySecret, stringToSign)
 
-            // 失败时能直接对比，这是定位签名问题的唯一手段
             logSink?.invoke(
-                "sign 串=" + stringToSign.replace("\n", "\\n") +
-                    " | bucket=$bucket endpoint=$endpoint key=$objectKey" +
-                    " | ak=${accessKeyId.take(8)}... sig=$signature"
+                "签名串=${stringToSign.replace("\n", "\\n")} | " +
+                    "bucket=$bucket endpoint=$endpoint object=$objectKey " +
+                    "ak=${accessKeyId.take(8)} sig=$signature"
             )
 
-            val url = "https://$bucket.$endpoint/$objectKey"
+            // ---- 实际 URL：https://{bucket}.{host}/{object}
+            // object 每一段都要 URL 编码，但 "/" 保留
+            val escapedObject = objectKey.split("/").joinToString("/") {
+                java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20")
+            }
+            val url = "https://$bucket.$endpoint/$escapedObject"
+
             val reqBuilder = Request.Builder()
                 .url(url)
                 .put(fileBytes.toRequestBody(contentType.toMediaType()))
-                // 显式设置，且**必须与签名串里的 Content-Type 完全一致**。
-                // 让 OkHttp 自己推断有可能带 charset，那样签名就对不上。
-                .header("Content-Type", contentType)
                 .header("Date", date)
+                .header("Content-Type", contentType)
+                .header("Content-Length", fileBytes.size.toString())
+                .header("x-oss-security-token", securityToken)
                 .header("Authorization", "OSS $accessKeyId:$signature")
-            // x-oss-* 头统一从这里加，和签名用的 ossHeaderPairs 是同一份数据，
-            // 不会再出现「签名里有、请求里没有」或加两遍的问题
-            ossHeaderPairs.forEach { (k, v) -> reqBuilder.header(k, v) }
+            if (callbackB64.isNotEmpty()) reqBuilder.header("x-oss-callback", callbackB64)
+            if (callbackVarB64.isNotEmpty()) {
+                reqBuilder.header("x-oss-callback-var", callbackVarB64)
+            }
 
             client.newCall(reqBuilder.build()).execute().use { r ->
-                if (!r.isSuccessful) {
-                    val body = runCatching { r.body?.string()?.take(500) }.getOrNull()
-                    // OSS 的错误响应里带 <StringToSign> 字段 —— 那是它认为该用的签名串，
-                    // 和上面记下的 sign 串一比就能立刻看出差在哪
-                    logSink?.invoke("HTTP ${r.code} url=$url 响应=$body")
-                } else {
-                    logSink?.invoke("HTTP ${r.code} 成功")
-                }
-                r.isSuccessful
+                val body = runCatching { r.body?.string()?.take(1000) }.getOrNull()
+                // **只认 200**。OSS 在回调失败时返回 203，此时字节传上去了
+                // 但 115 侧没生成文件 —— 必须当失败处理，不能算成功。
+                val ok = r.code == 200
+                logSink?.invoke("HTTP ${r.code} url=$url 响应=$body")
+                ok
             }
+        }.onFailure { e ->
+            logSink?.invoke("OSS 异常 ${e.javaClass.simpleName}: ${e.message}")
         }.getOrDefault(false)
     }
 
-    /** OSS V1 签名：HMAC-SHA1(accessKeySecret, stringToSign)，Base64 输出 */
+    /** endpoint 可能带 / 或协议前缀，统一成纯 host */
+    private fun normalizeOssEndpoint(raw: String): String =
+        raw.trim()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .trimEnd('/')
+
+    private fun b64(text: String): String =
+        android.util.Base64.encodeToString(text.toByteArray(), android.util.Base64.NO_WRAP)
+
+    /**
+     * 从 init 响应里取 callback / callback_var。
+     *
+     * 按 Go 实现的逻辑逐种情况处理：
+     * - callback 字段可能是字符串
+     * - 可能是 `{callback, callback_var}` 对象
+     * - 可能是 `{value: {callback, callback_var}}`
+     * - 实在解析不出就用原始文本
+     * - callback 里的 `${sha1}` 要替换成大写 SHA1
+     */
+    private fun extractOssCallback(
+        init: Pan115UploadInit,
+        fileSha1: String,
+    ): Pair<String?, String?> {
+        var callback: String? = null
+        var callbackVar: String? = init.callbackVar
+
+        // callback 可能是字符串，也可能是对象 —— 统一转成 JSON 文本再解析
+        val raw = when (val cb = init.callbackRaw) {
+            null -> null
+            is String -> cb.trim().ifEmpty { null }
+            else -> runCatching {
+                moshi.adapter(Any::class.java).toJson(cb)
+            }.getOrNull()?.trim()
+        }
+        if (!raw.isNullOrEmpty()) {
+            // 先试对象结构（含嵌套 value）
+            val inner = runCatching {
+                moshi.adapter(Pan115UploadCallbackInner::class.java).fromJson(raw)
+            }.getOrNull()
+            val node = inner?.let { it.takeIf { n -> n.callback != null } ?: it.value }
+            if (node?.callback != null || node?.callbackVar != null) {
+                callback = node.callback
+                if (!node.callbackVar.isNullOrEmpty()) callbackVar = node.callbackVar
+            } else {
+                // 退化成原始文本（Go 里也是这个兜底）
+                callback = raw
+            }
+        }
+
+        // 顶层 callback_var 兜底（Go 里也是这么处理的）
+        if (callbackVar.isNullOrEmpty()) callbackVar = init.callbackVar
+        callbackVar = callbackVar?.takeIf { it.isNotEmpty() }
+
+        // ${sha1} 占位符替换
+        if (!callback.isNullOrEmpty() && fileSha1.isNotEmpty()) {
+            callback = callback.replace("\${sha1}", fileSha1)
+        }
+        return callback to callbackVar
+    }
+
     private fun ossSignature(secret: String, stringToSign: String): String {
         val mac = javax.crypto.Mac.getInstance("HmacSHA1")
         mac.init(javax.crypto.spec.SecretKeySpec(secret.toByteArray(), "HmacSHA1"))

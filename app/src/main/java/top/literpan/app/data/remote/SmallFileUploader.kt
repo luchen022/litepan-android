@@ -138,7 +138,13 @@ class SmallFileUploader(
                 )
             }
 
-            val ok = api.uploadToOss(token = token, init = init, fileBytes = bytes)
+            // fileSha1 用于替换 callback 里的 ${sha1} 占位符
+            val ok = api.uploadToOss(
+                token = token,
+                init = init,
+                fileBytes = bytes,
+                fileSha1 = fullSha1.uppercase(),
+            )
             android.util.Log.d(TAG, "OSS 直传结果：$ok")
             if (!ok) {
                 return@withContext Result.Failure(

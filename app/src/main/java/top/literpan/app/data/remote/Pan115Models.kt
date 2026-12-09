@@ -133,13 +133,25 @@ data class Pan115UploadInit(
     /** 二次校验的字节区间，形如 "2392148-2392298" */
     @Json(name = "sign_check") val signCheck: String? = null,
     @Json(name = "sign_key") val signKey: String? = null,
-    @Json(name = "callback") val callback: Pan115UploadCallback? = null,
+    /**
+     * 回调信息。结构不固定，可能是：
+     * - 一个字符串
+     * - `{callback, callback_var}` 对象
+     * - `{value: {callback, callback_var}}` 嵌套
+     *
+     * 所以这里保留原始 JSON 字符串，由调用方按实际情况解析。
+     * 之前按固定结构解析是错的。
+     */
+    @Json(name = "callback") val callbackRaw: Any? = null,
+    /** 回调参数。**独立字段**，不在 callback 对象里 */
+    @Json(name = "callback_var") val callbackVar: String? = null,
 )
 
 @JsonClass(generateAdapter = false)
-data class Pan115UploadCallback(
+data class Pan115UploadCallbackInner(
     @Json(name = "callback") val callback: String? = null,
     @Json(name = "callback_var") val callbackVar: String? = null,
+    @Json(name = "value") val value: Pan115UploadCallbackInner? = null,
 )
 
 /**
