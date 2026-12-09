@@ -33,6 +33,14 @@ object CrashLogger {
     /** 主线程超过这个时长没心跳就认为卡死（系统 ANR 阈值通常 5 秒） */
     private const val ANR_THRESHOLD_MS = 5000L
 
+    /** 主线程空闲时栈顶会是这几帧之一。命中就说明在等消息，不是 ANR */
+    private val IDLE_TOP_FRAMES = setOf(
+        "android.os.MessageQueue.nativePollOnce",
+        "android.os.MessageQueue.next",
+        "android.os.Looper.loopOnce",
+        "android.os.Looper.loop",
+    )
+
     fun install(context: Context) {
         if (installed) return
         installed = true
@@ -121,7 +129,12 @@ object CrashLogger {
                 }
                 val idle = android.os.SystemClock.uptimeMillis() - lastBeat.get()
                 if (idle > ANR_THRESHOLD_MS) {
-                    runCatching { writeAnr(appContext, idle) }
+                    // 关键：先确认主线程是真卡住，还是在空闲等待。
+                    // 主线程正常空闲时堆栈停在 nativePollOnce / MessageQueue.next，
+                    // 这不是 ANR —— 之前没做这个判断，休眠/后台时误报了一堆。
+                    if (isMainThreadBusy()) {
+                        runCatching { writeAnr(appContext, idle) }
+                    }
                     // 记完等一会儿再继续，避免刷满文件
                     try {
                         Thread.sleep(10_000)
@@ -135,6 +148,25 @@ object CrashLogger {
             isDaemon = true
             start()
         }
+    }
+
+    /**
+     * 主线程是否真的被卡住。
+     *
+     * 判断依据：看主线程堆栈顶端。
+     * - 停在 `MessageQueue.nativePollOnce` / `Looper.loop` → 空闲等消息，正常
+     * - 停在业务代码里 → 真的在执行耗时操作，算卡住
+     *
+     * 只看前几帧就够，卡死时栈顶一定是业务代码。
+     */
+    private fun isMainThreadBusy(): Boolean {
+        val stack = android.os.Looper.getMainLooper().thread.stackTrace
+        if (stack.isEmpty()) return false
+        // 空闲时栈顶一定是消息循环框架。只要栈顶第一帧是这些之一，
+        // 就说明主线程在等消息，不是卡死。
+        val first = stack.first()
+        val full = "${first.className}.${first.methodName}"
+        return full !in IDLE_TOP_FRAMES
     }
 
     private fun writeAnr(context: Context, idleMs: Long) {

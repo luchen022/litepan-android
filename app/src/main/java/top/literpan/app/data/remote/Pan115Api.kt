@@ -242,7 +242,64 @@ class Pan115Api(
      */
     suspend fun uploadToken(): Pan115UploadToken? {
         val raw = request("GET", Pan115Protocol.PATH_UPLOAD_TOKEN, null, null)
-        return decode<UploadTokenEnvelope>(raw)?.data ?: decode<Pan115UploadToken>(raw)
+
+        // 不能用固定字段名解析。115 返回的 key 命名不稳定，
+        // 而且凭证可能嵌在 data / value 之类的子对象里。
+        // 这里完全照 LitePan 的做法：在整个 JSON 树里按别名递归查找。
+        val root = runCatching {
+            moshi.adapter(Any::class.java).fromJson(raw)
+        }.getOrNull()
+
+        logSink?.invoke("get_token 响应=${raw.take(600)}")
+
+        val token = normalizeOssToken(root)
+        if (token.accessKeyId.isNullOrEmpty() || token.accessKeySecret.isNullOrEmpty()) {
+            logSink?.invoke(
+                "get_token 解析失败：找不到 access_key_id / access_key_secret，" +
+                    "endpoint=${token.endpoint}"
+            )
+        }
+        return token.takeIf { !it.accessKeyId.isNullOrEmpty() }
+    }
+
+    /**
+     * 归一化 STS 凭证。
+     *
+     * 照 LitePan `normalizeOSSTokenAt` 的做法：
+     * - 每个字段支持多个别名（蛇形 / 驼峰 / 首字母大写）
+     * - 找不到就在整个 JSON 树里**递归一层层往下找**
+     *
+     * 之前写死 `access_key_id` 等字段名，115 一换命名就全空
+     * —— 日志里 `ak=false sk=false` 就是这么来的。
+     */
+    private fun normalizeOssToken(root: Any?): Pan115UploadToken {
+        fun find(node: Any?, keys: List<String>, depth: Int = 0): String? {
+            val map = node as? Map<*, *> ?: return null
+            for (k in keys) {
+                val v = map[k]
+                if (v != null && v is String && v.isNotBlank()) return v.trim()
+            }
+            if (depth >= 3) return null
+            // 别名都没命中，往子对象里递归找（限制层数防环）
+            for (v in map.values) {
+                if (v is Map<*, *>) {
+                    find(v, keys, depth + 1)?.let { return it }
+                }
+            }
+            return null
+        }
+
+        val idKeys = listOf("access_key_id", "accessKeyId", "AccessKeyId")
+        val secretKeys = listOf("access_key_secret", "accessKeySecret", "AccessKeySecret")
+        val stKeys = listOf("security_token", "securityToken", "SecurityToken")
+        val epKeys = listOf("endpoint", "endPoint", "Endpoint", "EndPoint")
+
+        return Pan115UploadToken(
+            endpoint = find(root, epKeys),
+            accessKeyId = find(root, idKeys),
+            accessKeySecret = find(root, secretKeys),
+            securityToken = find(root, stKeys),
+        )
     }
 
     /**
@@ -711,12 +768,6 @@ data class MkdirData(
 data class UploadInitEnvelope(
     @Json(name = "state") val state: Any? = null,
     @Json(name = "data") val data: Pan115UploadInit? = null,
-)
-
-@JsonClass(generateAdapter = false)
-data class UploadTokenEnvelope(
-    @Json(name = "state") val state: Any? = null,
-    @Json(name = "data") val data: Pan115UploadToken? = null,
 )
 
 @JsonClass(generateAdapter = false)
