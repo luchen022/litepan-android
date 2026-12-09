@@ -18,6 +18,7 @@ import top.literpan.app.AppContainer
 import top.literpan.app.data.ArtifactSet
 import top.literpan.app.data.InboundFile
 import top.literpan.app.data.UploadAllResult
+import top.literpan.app.data.UploadableInfo
 import top.literpan.app.data.local.AccountEntity
 import top.literpan.app.domain.SearchScope
 import kotlinx.coroutines.flow.flowOf
@@ -925,10 +926,32 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    /** 把条目的 NFO 和全部图片上传到网盘 */
-    fun uploadAllToCloud(entryId: String) {
+    /** 上传对话框要展示的「本地有哪些可传的文件」 */
+    private val _uploadable = MutableStateFlow<UploadableInfo?>(null)
+    val uploadable: StateFlow<UploadableInfo?> = _uploadable.asStateFlow()
+
+    /** 打开上传对话框前，先查本地有什么 */
+    fun prepareUpload(entryId: String) {
+        _uploadable.value = null
         viewModelScope.launch {
-            when (val r = repo.uploadAllToCloud(entryId)) {
+            _uploadable.value = runCatching { repo.uploadableFiles(entryId) }
+                .getOrDefault(UploadableInfo(false, false, 0))
+        }
+    }
+
+    fun clearUploadInfo() {
+        _uploadable.value = null
+    }
+
+    /** 按用户勾选的内容上传 */
+    fun uploadAllToCloud(
+        entryId: String,
+        uploadNfo: Boolean,
+        uploadImages: Boolean,
+    ) {
+        viewModelScope.launch {
+            _message.value = "正在上传…"
+            when (val r = repo.uploadAllToCloud(entryId, uploadNfo, uploadImages)) {
                 is UploadAllResult.Success -> _message.value = r.summary
                 is UploadAllResult.Failure -> _message.value = "上传失败：${r.reason}"
             }

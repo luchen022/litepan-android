@@ -8,6 +8,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import top.literpan.app.data.local.LibraryEntity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -372,6 +373,134 @@ private fun Field(
         placeholder = hint?.let { { Text(it) } },
         modifier = Modifier.fillMaxWidth(),
     )
+}
+
+/**
+ * 上传内容选择对话框。
+ *
+ * 为什么不默认全选：截图流程里如果开了「上传到云盘」，
+ * 图片已经传过了。再传一遍既浪费流量，又会让网盘文件 ID 变化，
+ * 下次刷新会被当成新文件重新下载。所以图片默认不勾。
+ */
+@Composable
+fun UploadDialog(
+    entryTitle: String,
+    info: top.literpan.app.data.UploadableInfo?,
+    onDismiss: () -> Unit,
+    onConfirm: (uploadNfo: Boolean, uploadImages: Boolean) -> Unit,
+) {
+    if (info == null) {
+        // 还在查本地有什么，先给个空对话框避免闪烁
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("上传到网盘") },
+            text = { Text("正在检查本地文件…", fontSize = 13.sp) },
+            confirmButton = {},
+        )
+        return
+    }
+
+    // 默认只勾 NFO —— 图片通常在截图时已经传过
+    var uploadNfo by remember { mutableStateOf(info.hasNfo) }
+    var uploadImages by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("上传到网盘") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    entryTitle,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "选择要上传的内容：",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                CheckRow(
+                    checked = uploadNfo,
+                    enabled = info.hasNfo,
+                    onCheckedChange = { uploadNfo = it },
+                    label = "NFO 信息文件",
+                    hint = if (info.hasNfo) {
+                        "meta.nfo，手动改过之后必须传"
+                    } else {
+                        "本地还没有 NFO，先在详情页点「编辑 NFO」"
+                    },
+                )
+
+                CheckRow(
+                    checked = uploadImages,
+                    enabled = info.hasImages,
+                    onCheckedChange = { uploadImages = it },
+                    label = "图片（共 ${info.imageCount} 张）",
+                    hint = if (info.hasImages) {
+                        "海报、背景图、缩略图。截图时若已上传就不用再传"
+                    } else {
+                        "没有本地图片，先在播放页截图"
+                    },
+                )
+
+                Text(
+                    "网盘上已有同名文件时会先删除旧的再上传，不会产生重复。",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = (uploadNfo && info.hasNfo) || (uploadImages && info.hasImages),
+                onClick = { onConfirm(uploadNfo, uploadImages) },
+            ) { Text("上传") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/** 一行勾选项：左边 Checkbox，右边标题+说明 */
+@Composable
+private fun CheckRow(
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    label: String,
+    hint: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(
+            checked = checked && enabled,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+        )
+        Column(modifier = Modifier.padding(start = 4.dp)) {
+            Text(
+                label,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            Text(
+                hint,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 /**

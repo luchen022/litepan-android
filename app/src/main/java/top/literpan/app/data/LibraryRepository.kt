@@ -510,14 +510,44 @@ class LibraryRepository(
      * 这样同目录多个视频时不会互相覆盖。
      */
     /**
-     * 把条目本地的 NFO 和全部图片上传到视频所在的网盘目录。
+     * 查这个条目本地有哪些可上传的文件。
+     *
+     * 让上传对话框能准确显示：哪些有、哪些没有（没截过图就不能选图片）。
+     */
+    suspend fun uploadableFiles(entryId: String): UploadableInfo =
+        withContext(Dispatchers.IO) {
+            val entry = db.libraryDao().getEntry(entryId)
+                ?: return@withContext UploadableInfo(false, false, 0)
+            val dir = entryDir(entry.libraryId, entryId)
+
+            val hasNfo = File(dir, "meta.nfo").let { it.exists() && it.length() > 0 }
+            val imageCount = listOf(
+                entry.posterLocalPath,
+                entry.fanartLocalPath,
+                entry.thumbLocalPath,
+            ).count { path ->
+                path != null && File(path).let { it.exists() && it.length() > 0 }
+            }
+            UploadableInfo(hasNfo = hasNfo, hasImages = imageCount > 0, imageCount = imageCount)
+        }
+
+    /**
+     * 把条目本地的 NFO 和/或图片上传到视频所在的网盘目录。
      *
      * 用户手工改过 NFO、换过海报之后，需要能把本地的成果推回云盘，
      * 否则下次刷新会被网盘的旧文件覆盖掉。
      *
+     * **可以选择传什么**：截图流程本身可能已经把图片传上去了，
+     * 再传一遍纯属浪费流量，而且会让网盘文件 ID 变化（触发重新下载）。
+     * 所以分成 NFO 和图片两个开关，各传各的。
+     *
      * 只传真正存在的文件，缺哪个跳过并在结果里说明。
      */
-    suspend fun uploadAllToCloud(entryId: String): UploadAllResult =
+    suspend fun uploadAllToCloud(
+        entryId: String,
+        uploadNfo: Boolean = true,
+        uploadImages: Boolean = true,
+    ): UploadAllResult =
         withContext(Dispatchers.IO) {
             val entry = db.libraryDao().getEntry(entryId)
                 ?: return@withContext UploadAllResult.Failure("条目不存在")
@@ -527,22 +557,33 @@ class LibraryRepository(
                 .ifBlank { "video" }
 
             // 文件名要和网盘侧约定一致，刷新时才能对上
-            val files = listOfNotNull(
-                File(dir, "meta.nfo").takeIf { it.exists() && it.length() > 0 }
-                    ?.let { NfoUpload(it, "$base.nfo") },
-                entry.posterLocalPath?.let { File(it) }
-                    ?.takeIf { it.exists() && it.length() > 0 }
-                    ?.let { NfoUpload(it, "$base-poster.jpg") },
-                entry.fanartLocalPath?.let { File(it) }
-                    ?.takeIf { it.exists() && it.length() > 0 }
-                    ?.let { NfoUpload(it, "$base-fanart.jpg") },
-                entry.thumbLocalPath?.let { File(it) }
-                    ?.takeIf { it.exists() && it.length() > 0 }
-                    ?.let { NfoUpload(it, "$base-thumb.jpg") },
-            )
+            val files = buildList {
+                if (uploadNfo) {
+                    File(dir, "meta.nfo")
+                        .takeIf { it.exists() && it.length() > 0 }
+                        ?.let { add(NfoUpload(it, "$base.nfo")) }
+                }
+                if (uploadImages) {
+                    entry.posterLocalPath?.let { File(it) }
+                        ?.takeIf { it.exists() && it.length() > 0 }
+                        ?.let { add(NfoUpload(it, "$base-poster.jpg")) }
+                    entry.fanartLocalPath?.let { File(it) }
+                        ?.takeIf { it.exists() && it.length() > 0 }
+                        ?.let { add(NfoUpload(it, "$base-fanart.jpg")) }
+                    entry.thumbLocalPath?.let { File(it) }
+                        ?.takeIf { it.exists() && it.length() > 0 }
+                        ?.let { add(NfoUpload(it, "$base-thumb.jpg")) }
+                }
+            }
 
             if (files.isEmpty()) {
-                return@withContext UploadAllResult.Failure("本地没有可上传的文件")
+                val what = when {
+                    uploadNfo && uploadImages -> "NFO 和图片"
+                    uploadNfo -> "NFO"
+                    uploadImages -> "图片"
+                    else -> "（未选择任何内容）"
+                }
+                return@withContext UploadAllResult.Failure("本地没有可上传的$what")
             }
 
             CrashLogger.log(
@@ -1087,3 +1128,10 @@ sealed interface UploadAllResult {
 
     data class Failure(val reason: String) : UploadAllResult
 }
+
+/** 条目本地可上传的内容概况，用于上传对话框 */
+data class UploadableInfo(
+    val hasNfo: Boolean,
+    val hasImages: Boolean,
+    val imageCount: Int,
+)
