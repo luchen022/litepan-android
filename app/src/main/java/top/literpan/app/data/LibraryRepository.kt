@@ -339,6 +339,42 @@ class LibraryRepository(
     }
 
     /** 上传 NFO：原样保存并解析。 */
+    /**
+     * 读取条目当前的 NFO 原文，供用户直接编辑。
+     *
+     * 本地没有 meta.nfo 时，按当前条目数据生成一份标准 NFO，
+     * 让用户在一个合理的基础上改，而不是面对空白。
+     */
+    suspend fun nfoTextOf(entryId: String): String = withContext(Dispatchers.IO) {
+        val entry = db.libraryDao().getEntry(entryId) ?: return@withContext ""
+        val file = File(entryDir(entry.libraryId, entryId), "meta.nfo")
+        if (file.exists() && file.length() > 0) {
+            runCatching { file.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+        } else {
+            // 没有本地文件就按现有数据生成
+            val actors = db.libraryDao().actorsOf(entryId).map { it.name to it.role }
+            val genres = db.libraryDao().genresOf(entryId).map { it.genre }
+            NfoParser.build(
+                title = entry.title.ifBlank { entry.remoteFileName },
+                year = entry.year,
+                mediaType = entry.mediaType,
+                plot = entry.plot,
+                actors = actors,
+                originalTitle = entry.originalTitle,
+                director = entry.director,
+                genres = genres,
+                rating = entry.rating,
+                runtimeMinutes = entry.runtimeMinutes,
+                premiered = entry.premiered,
+                studio = entry.studio,
+                countryCode = entry.countryCode,
+                mpaa = entry.mpaa,
+                tagline = entry.tagline,
+                trailer = entry.trailer,
+            )
+        }
+    }
+
     suspend fun attachNfo(entryId: String, nfoText: String): NfoData =
         withContext(Dispatchers.IO) {
             val entry = db.libraryDao().getEntry(entryId)
@@ -473,6 +509,76 @@ class LibraryRepository(
      * 文件名用 `原视频名-poster.jpg` / `原视频名-fanart.jpg`，
      * 这样同目录多个视频时不会互相覆盖。
      */
+    /**
+     * 把条目本地的 NFO 和全部图片上传到视频所在的网盘目录。
+     *
+     * 用户手工改过 NFO、换过海报之后，需要能把本地的成果推回云盘，
+     * 否则下次刷新会被网盘的旧文件覆盖掉。
+     *
+     * 只传真正存在的文件，缺哪个跳过并在结果里说明。
+     */
+    suspend fun uploadAllToCloud(entryId: String): UploadAllResult =
+        withContext(Dispatchers.IO) {
+            val entry = db.libraryDao().getEntry(entryId)
+                ?: return@withContext UploadAllResult.Failure("条目不存在")
+
+            val dir = entryDir(entry.libraryId, entryId)
+            val base = entry.remoteFileName.substringBeforeLast('.', entry.remoteFileName)
+                .ifBlank { "video" }
+
+            // 文件名要和网盘侧约定一致，刷新时才能对上
+            val files = listOfNotNull(
+                File(dir, "meta.nfo").takeIf { it.exists() && it.length() > 0 }
+                    ?.let { NfoUpload(it, "$base.nfo") },
+                entry.posterLocalPath?.let { File(it) }
+                    ?.takeIf { it.exists() && it.length() > 0 }
+                    ?.let { NfoUpload(it, "$base-poster.jpg") },
+                entry.fanartLocalPath?.let { File(it) }
+                    ?.takeIf { it.exists() && it.length() > 0 }
+                    ?.let { NfoUpload(it, "$base-fanart.jpg") },
+                entry.thumbLocalPath?.let { File(it) }
+                    ?.takeIf { it.exists() && it.length() > 0 }
+                    ?.let { NfoUpload(it, "$base-thumb.jpg") },
+            )
+
+            if (files.isEmpty()) {
+                return@withContext UploadAllResult.Failure("本地没有可上传的文件")
+            }
+
+            CrashLogger.log(
+                appContext, "UploadAll",
+                "开始上传 ${files.size} 个文件到 target=${entry.remoteParentId}：" +
+                    files.joinToString(", ") { it.name },
+            )
+
+            val api = accounts.apiFor(entry.accountId)
+            val uploader = SmallFileUploader(api)
+            val ok = mutableListOf<String>()
+            val failed = mutableListOf<String>()
+
+            files.forEach { item ->
+                when (val r = uploader.upload(entry.remoteParentId, item.name, item.file)) {
+                    is SmallFileUploader.Result.Success -> ok.add(item.name)
+                    is SmallFileUploader.Result.Failure -> failed.add("${item.name}（${r.reason}）")
+                }
+            }
+
+            val summary = buildString {
+                append("成功 ${ok.size} 个")
+                if (failed.isNotEmpty()) {
+                    append("，失败 ${failed.size} 个：")
+                    append(failed.joinToString("；"))
+                }
+            }
+            CrashLogger.log(appContext, "UploadAll", summary)
+
+            if (ok.isEmpty()) {
+                UploadAllResult.Failure(summary)
+            } else {
+                UploadAllResult.Success(ok.size, failed.size, summary)
+            }
+        }
+
     private suspend fun uploadPosters(
         entry: MediaEntryEntity,
         portrait: File,
@@ -963,3 +1069,13 @@ fun parseActorsJson(json: String): List<ActorEntry> = MetaJsonCodec.parseActors(
 
 private fun Map<String, String>.toJson(): String = MetaJsonCodec.toJson(this)
 
+/** 待上传的本地文件与其在网盘上的目标文件名 */
+private data class NfoUpload(val file: File, val name: String)
+
+/** 整条目上传的结果 */
+sealed interface UploadAllResult {
+    data class Success(val uploaded: Int, val failed: Int, val summary: String) :
+        UploadAllResult
+
+    data class Failure(val reason: String) : UploadAllResult
+}

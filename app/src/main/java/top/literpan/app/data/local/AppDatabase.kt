@@ -147,5 +147,20 @@ abstract class AppDatabase : RoomDatabase() {
                     .build()
                     .also { instance = it }
             }
+
+        /**
+         * 关闭并丢弃当前实例，下次 [get] 会重新打开。
+         *
+         * 导入导出要直接读写 literpan.db 文件，必须先把 Room 关掉 ——
+         * 否则 WAL 里还有未落盘的写入，拷出来的库可能缺数据，
+         * 替换文件时也可能被已打开的连接持有旧句柄。
+         *
+         * **调用后所有持有旧 db 引用的仓库都会失效**，
+         * 所以导入导出完成后必须重启 App 让容器重建。
+         */
+        fun closeAndReset() = synchronized(this) {
+            runCatching { instance?.close() }
+            instance = null
+        }
     }
 }

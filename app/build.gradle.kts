@@ -46,8 +46,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // 每次发版递增，Android 靠它判断新旧
-        versionCode = 44
-        versionName = "1.5.1"
+        versionCode = 45
+        versionName = "1.6.0"
     }
 
     signingConfigs {

@@ -37,6 +37,9 @@ class LiterpanApp : Application() {
 class AppContainer(app: Application) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** 应用上下文。导出/导入等需要拼文件路径的地方用 */
+    val appContext: android.content.Context = app.applicationContext
+
     val database: AppDatabase = AppDatabase.get(app)
     val credentialStore: CredentialStore = CredentialStore(app)
     val settingsStore: SettingsStore = SettingsStore(app)
@@ -56,6 +59,10 @@ class AppContainer(app: Application) {
     val directoryRepository: DirectoryRepository = DirectoryRepository(database, accountRepository)
     val libraryRepository: LibraryRepository = LibraryRepository(app, database, accountRepository)
     val playbackController: PlaybackController = PlaybackController(accountRepository, libraryRepository)
+
+    /** 配置与数据整包导入导出（不请求云端） */
+    val backupService: top.literpan.app.data.backup.BackupService =
+        top.literpan.app.data.backup.BackupService(app, credentialStore)
 
     /** 全局后台任务：排队执行、有进度、可取消 */
     val taskManager: TaskManager = TaskManager(appScope)

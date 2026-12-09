@@ -4,6 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import top.literpan.app.data.backup.BackupService
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -18,6 +21,8 @@ import top.literpan.app.data.settings.SettingsStore
 import top.literpan.app.data.settings.ThemeMode
 
 class SettingsViewModel(private val container: AppContainer) : ViewModel() {
+
+    private val appContext: android.content.Context = container.appContext
 
     private val accounts: AccountRepository = container.accountRepository
     private val settings: SettingsStore = container.settingsStore
@@ -152,6 +157,83 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
                 _message.value = "添加账号失败：${it.message}"
             }
             _busy.value = false
+        }
+    }
+
+    // ---------------------------------------------------------------- 备份
+
+    /**
+     * 导出到用户选定的位置。
+     *
+     * SAF 给的是 URI，BackupService 要操作文件，所以先写到缓存目录再拷过去。
+     * 顺便也就避开了「直接往 DocumentProvider 写 zip 流」的兼容性问题。
+     */
+    suspend fun exportBackup(
+        targetUri: android.net.Uri,
+        includeCredentials: Boolean,
+    ): String = withContext(Dispatchers.IO) {
+        val temp = java.io.File(appContext.cacheDir, "literpan_export.zip")
+        runCatching { temp.delete() }
+
+        val accounts = accountList.value.map { it.id to it.displayName }
+        val result = container.backupService.export(
+            targetZip = temp,
+            accounts = accounts,
+            includeCredentials = includeCredentials,
+        )
+
+        when (result) {
+            is BackupService.ExportResult.Failure -> "导出失败：${result.reason}"
+
+            is BackupService.ExportResult.Success -> {
+                val copied = runCatching {
+                    appContext.contentResolver.openOutputStream(targetUri)?.use { out ->
+                        temp.inputStream().use { it.copyTo(out) }
+                    } != null
+                }.getOrDefault(false)
+                runCatching { temp.delete() }
+
+                if (copied) {
+                    "已导出：${result.entryCount} 个条目、${result.fileCount} 个文件" +
+                        "、${result.accountCount} 个账号"
+                } else {
+                    "导出失败：无法写入所选位置"
+                }
+            }
+        }
+    }
+
+    /**
+     * 从备份恢复。
+     *
+     * **会覆盖现有数据**，调用方必须先让用户确认。
+     * 恢复后必须重启 App —— 容器里的仓库都持有已关闭的数据库引用。
+     */
+    suspend fun importBackup(
+        sourceUri: android.net.Uri,
+        includeCredentials: Boolean,
+    ): String = withContext(Dispatchers.IO) {
+        val temp = java.io.File(appContext.cacheDir, "literpan_import.zip")
+        runCatching { temp.delete() }
+
+        val downloaded = runCatching {
+            appContext.contentResolver.openInputStream(sourceUri)?.use { input ->
+                temp.outputStream().use { input.copyTo(it) }
+            } != null
+        }.getOrDefault(false)
+
+        if (!downloaded) {
+            return@withContext "导入失败：读不到所选文件"
+        }
+
+        val result = container.backupService.import(temp, includeCredentials)
+        runCatching { temp.delete() }
+
+        when (result) {
+            is BackupService.ImportResult.Failure -> "导入失败：${result.reason}"
+            is BackupService.ImportResult.Success ->
+                "已恢复 ${result.entryCount} 个条目、${result.fileCount} 个文件。" +
+                    "请退出并重新打开 App 以生效"
         }
     }
 }

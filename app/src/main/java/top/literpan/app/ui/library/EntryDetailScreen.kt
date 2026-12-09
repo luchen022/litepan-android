@@ -20,6 +20,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
@@ -75,6 +77,10 @@ fun EntryDetailScreen(
     onReparseNfo: () -> Unit,
     onOpenActor: (String) -> Unit,
     onOpenGenre: (String) -> Unit,
+    /** 打开 NFO 原文编辑器 */
+    onEditNfo: () -> Unit = {},
+    /** 把本地 NFO 和图片上传到网盘 */
+    onUploadToCloud: () -> Unit = {},
     /** 是否显示编辑/重解析入口。历史页等只读场景传 false */
     showEditActions: Boolean = true,
 ) {
@@ -142,6 +148,23 @@ fun EntryDetailScreen(
                 }
                 Spacer(Modifier.weight(1f))
                 if (showEditActions) {
+                    // 直接编辑 NFO 原文 —— 表单能填的字段有限，
+                    // 想要精细控制（海报 URL、分集、特殊标签）得改原文
+                    IconButton(onClick = onEditNfo) {
+                        Icon(
+                            Icons.Default.Code,
+                            contentDescription = "编辑 NFO",
+                            tint = Color.White,
+                        )
+                    }
+                    // 把本地改好的 NFO 和图片推回网盘
+                    IconButton(onClick = onUploadToCloud) {
+                        Icon(
+                            Icons.Default.CloudUpload,
+                            contentDescription = "上传到云盘",
+                            tint = Color.White,
+                        )
+                    }
                     IconButton(onClick = onEdit) {
                         Icon(
                             Icons.Default.Edit,

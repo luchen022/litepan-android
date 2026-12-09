@@ -14,6 +14,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.material3.Checkbox
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -77,6 +80,137 @@ fun SettingsScreen(
     var showDiagnose by remember { mutableStateOf(false) }
     val stats by vm.perAccountStats.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
+
+    // ---- 备份/恢复
+    var backupBusy by remember { mutableStateOf(false) }
+    var backupResult by remember { mutableStateOf<String?>(null) }
+    // 三个独立状态，不要混用：
+    // showExportConfirm = 导出确认弹窗是否显示
+    // exportIncludesCreds = 本次导出是否带凭证（决定实际导出行为）
+    var showExportConfirm by remember { mutableStateOf(false) }
+    var exportIncludesCreds by remember { mutableStateOf(false) }
+    var pendingImportUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pendingImportWithCreds by remember { mutableStateOf(false) }
+    val backupScope = rememberCoroutineScope()
+
+    // 导出：选保存位置
+    val exportLauncher = rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument(
+            "application/zip",
+        )
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        backupScope.launch {
+            backupBusy = true
+            backupResult = vm.exportBackup(
+                targetUri = uri,
+                includeCredentials = exportIncludesCreds,
+            )
+            backupBusy = false
+        }
+    }
+
+    // 导入：选文件
+    val importLauncher = rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        pendingImportUri = uri
+        pendingImportWithCreds = false
+    }
+
+    // 导入确认：覆盖是不可逆的，必须让用户明确同意
+    pendingImportUri?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { pendingImportUri = null },
+            title = { Text("确认恢复？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("这会**覆盖**当前的媒体库、图片和 NFO 文件，无法撤销。")
+                    Text(
+                        "账号 token：",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = pendingImportWithCreds,
+                            onCheckedChange = { pendingImportWithCreds = it },
+                        )
+                        Text("同时恢复账号登录凭证", fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val target = uri
+                        pendingImportUri = null
+                        backupScope.launch {
+                            backupBusy = true
+                            backupResult = vm.importBackup(target, pendingImportWithCreds)
+                            backupBusy = false
+                        }
+                    },
+                ) { Text("覆盖并恢复") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImportUri = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // 导出确认：包含 token 必须提示风险，给用户一个「不带凭证」的选择
+    if (showExportConfirm) {
+        AlertDialog(
+            onDismissRequest = { showExportConfirm = false },
+            title = { Text("导出配置与数据") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("选择导出内容：")
+                    Text(
+                        "· 含凭证：导出包里带 115 账号的 access token，" +
+                            "换设备后不用重新授权。\n" +
+                            "· 不含凭证：只导媒体库、图片和 NFO，" +
+                            "新设备上重新登录即可。",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "含凭证的导出包一旦泄露，别人可以用你的身份访问网盘。" +
+                            "请勿分享给他人。",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showExportConfirm = false
+                        exportIncludesCreds = true
+                        exportLauncher.launch(
+                            "literpan-backup-${System.currentTimeMillis()}.zip"
+                        )
+                    },
+                ) { Text("含凭证导出") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { showExportConfirm = false }) { Text("取消") }
+                    TextButton(
+                        onClick = {
+                            showExportConfirm = false
+                            exportIncludesCreds = false
+                            exportLauncher.launch(
+                                "literpan-backup-${System.currentTimeMillis()}.zip"
+                            )
+                        },
+                    ) { Text("不含凭证") }
+                }
+            },
+        )
+    }
 
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(message) {
@@ -195,6 +329,33 @@ fun SettingsScreen(
 
                 HorizontalDivider()
 
+                // 备份与恢复
+                SectionHeader("备份与恢复")
+                Text(
+                    "导出账号、媒体库、图片和 NFO 到本地 zip。整个过程不访问云端。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                )
+                ItemRow(
+                    title = "导出配置与数据",
+                    subtitle = if (backupBusy) "处理中…" else "选择保存位置",
+                    onClick = {
+                        if (backupBusy) return@ItemRow
+                        showExportConfirm = true
+                    },
+                )
+                ItemRow(
+                    title = "从备份恢复",
+                    subtitle = if (backupBusy) "处理中…" else "选择备份文件（会覆盖现有数据）",
+                    onClick = {
+                        if (backupBusy) return@ItemRow
+                        importLauncher.launch(arrayOf("application/zip", "*/*"))
+                    },
+                )
+
+                HorizontalDivider()
+
                 // 关于
                 SectionHeader("关于")
                 ItemRow(
@@ -293,6 +454,22 @@ fun SettingsScreen(
                         showDiagnose = false
                     },
                 ) { Text("清除") }
+            },
+        )
+    }
+
+    // 备份结果提示
+    backupResult?.let { msg ->
+        val ok = msg.startsWith("已导出") || msg.startsWith("已恢复")
+        val needsRestart = msg.contains("重新打开")
+        AlertDialog(
+            onDismissRequest = { backupResult = null },
+            title = { Text(if (ok) "完成" else "失败") },
+            text = { Text(msg, fontSize = 14.sp) },
+            confirmButton = {
+                TextButton(onClick = { backupResult = null }) {
+                    Text(if (needsRestart) "知道了，我去重启" else "好")
+                }
             },
         )
     }

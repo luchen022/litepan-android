@@ -385,6 +385,8 @@ fun LibraryScreen(
                     onPlayEntry(entry.id, entry.title.ifBlank { entry.remoteFileName })
                 },
                 onEdit = { showEditFor = entry },
+                onEditNfo = { vm.openNfoEditor(entry.id) },
+                onUploadToCloud = { vm.uploadAllToCloud(entry.id) },
                 onReparseNfo = { vm.reparseNfo(entry.id) },
                 onOpenActor = { name ->
                     detailEntry = null
@@ -409,6 +411,18 @@ fun LibraryScreen(
                 },
             )
         }
+    }
+
+    // NFO 原文编辑器
+    val nfoDraft by vm.nfoDraft.collectAsStateWithLifecycle()
+    val nfoEditingFor by vm.nfoEditingEntryId.collectAsStateWithLifecycle()
+    if (nfoEditingFor != null) {
+        NfoEditorDialog(
+            text = nfoDraft,
+            onChange = { vm.updateNfoDraft(it) },
+            onSave = { vm.saveNfoDraft(nfoEditingFor!!) },
+            onDismiss = { vm.closeNfoEditor() },
+        )
     }
 
     showEditFor?.let { entry ->

@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import top.literpan.app.AppContainer
 import top.literpan.app.data.ArtifactSet
 import top.literpan.app.data.InboundFile
+import top.literpan.app.data.UploadAllResult
 import top.literpan.app.data.local.AccountEntity
 import top.literpan.app.domain.SearchScope
 import kotlinx.coroutines.flow.flowOf
@@ -879,6 +880,58 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
             runCatching { repo.attachNfo(entryId, nfoText) }
                 .onSuccess { _message.value = "NFO 已保存" }
                 .onFailure { _message.value = "NFO 解析失败：${it.message}" }
+        }
+    }
+
+    /** 当前编辑中的 NFO 原文。null 表示没打开编辑器 */
+    private val _nfoDraft = MutableStateFlow<String?>(null)
+    val nfoDraft: StateFlow<String?> = _nfoDraft.asStateFlow()
+
+    /** 正在编辑哪个条目。null 表示编辑器没打开 */
+    private val _nfoEditingEntryId = MutableStateFlow<String?>(null)
+    val nfoEditingEntryId: StateFlow<String?> = _nfoEditingEntryId.asStateFlow()
+
+    /** 打开 NFO 编辑器：读取原文（本地没有就按现有数据生成一份） */
+    fun openNfoEditor(entryId: String) {
+        _nfoEditingEntryId.value = entryId
+        _nfoDraft.value = "载入中…"
+        viewModelScope.launch {
+            val text = runCatching { repo.nfoTextOf(entryId) }.getOrNull()
+            _nfoDraft.value = text ?: "读取 NFO 失败"
+        }
+    }
+
+    fun updateNfoDraft(text: String) {
+        _nfoDraft.value = text
+    }
+
+    fun closeNfoEditor() {
+        _nfoDraft.value = null
+        _nfoEditingEntryId.value = null
+    }
+
+    /** 保存 NFO：写文件 + 重新解析 + 回填数据库 */
+    fun saveNfoDraft(entryId: String, onDone: () -> Unit = {}) {
+        val text = _nfoDraft.value ?: return
+        viewModelScope.launch {
+            runCatching { repo.attachNfo(entryId, text) }
+                .onSuccess {
+                    _message.value = "NFO 已保存并重新解析"
+                    _nfoDraft.value = null
+                    _nfoEditingEntryId.value = null
+                    onDone()
+                }
+                .onFailure { _message.value = "保存失败：${it.message}" }
+        }
+    }
+
+    /** 把条目的 NFO 和全部图片上传到网盘 */
+    fun uploadAllToCloud(entryId: String) {
+        viewModelScope.launch {
+            when (val r = repo.uploadAllToCloud(entryId)) {
+                is UploadAllResult.Success -> _message.value = r.summary
+                is UploadAllResult.Failure -> _message.value = "上传失败：${r.reason}"
+            }
         }
     }
 

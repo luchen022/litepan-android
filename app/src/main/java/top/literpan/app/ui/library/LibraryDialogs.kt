@@ -395,6 +395,59 @@ private fun parseActors(text: String): List<Pair<String, String>> =
             }
         }
 
+/**
+ * NFO 原文编辑器。
+ *
+ * 表单只能填有限字段，想要精细控制（海报 URL、分集信息、
+ * 自定义标签）必须改原文。这里直接编辑 XML 文本。
+ *
+ * 保存时走和服务端导入同一条解析链路，解析失败不会崩，
+ * NfoParser 本身有正则兜底。
+ */
+@Composable
+fun NfoEditorDialog(
+    text: String?,
+    onChange: (String) -> Unit,
+    onSave: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (text == null) return
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("编辑 NFO 原文") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    "直接编辑 XML。保存后会重新解析并更新标题、简介、演员等信息。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = onChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 300.dp),
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        fontSize = 11.sp,
+                    ),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onSave) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
 /** 库操作菜单（长按 Tab 弹出） */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
